@@ -1,0 +1,58 @@
+name: Inventario de dependencias
+
+# Una vez al mes, lo que Dependabot no mira: el compilador fijado, las
+# herramientas del CI, el entorno Flatpak y que la versión diga lo mismo en
+# Cargo, Tauri y AppStream. El informe queda en el resumen de la ejecución y
+# como artefacto; el flujo solo falla si las tres versiones no coinciden.
+on:
+  schedule:
+    - cron: "17 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventario:
+    runs-on: ubuntu-latest
+    name: Inventario mensual
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Leer el toolchain fijado
+        id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+
+      # Para saber qué ramas del entorno de GNOME siguen con soporte.
+      - name: Flatpak con el remoto de Flathub
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Inventario
+        run: |
+          set +e
+          ./scripts/inventario.sh > inventario.md
+          estado=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < inventario.md
+          exit "$estado"
+
+      - name: Guardar el informe
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inventario
+          path: inventario.md
+          if-no-files-found: warn

@@ -45,12 +45,31 @@ const EMPUJE: &str = r#"
   const anotado = [];
   window.__wruspOrden = (orden) => anotado.push(decodeURIComponent(orden.replace('log/?m=', '')));
 
-  function empujar(nombre, tipo, texto) {
+  // Cada gesto es un lote, y cada fichero suyo un índice que no se repite.
+  let lote = 1, indice = 0;
+  const enBase64 = (texto) => {
     const bytes = new TextEncoder().encode(texto);
-    let b64 = '';
-    for (const b of bytes) b64 += String.fromCharCode(b);
-    window.__wruspTrozo(0, btoa(b64));
-    window.__wruspFichero(0, nombre, tipo);
+    let bruto = '';
+    for (const b of bytes) bruto += String.fromCharCode(b);
+    return [btoa(bruto), bytes.length];
+  };
+  function empujar(nombre, tipo, texto) {
+    const [b64, total] = enBase64(texto);
+    window.__wruspTrozo(lote, indice, b64);
+    window.__wruspFichero(lote, indice, nombre, tipo, total);
+    indice++;
+  }
+  // Un fichero que se rompe con su primer trozo ya en la página: Rust no lo
+  // cierra, lo manda descartar y no le da su índice a nadie.
+  function empujarRoto(texto) {
+    window.__wruspTrozo(lote, indice, enBase64(texto)[0]);
+    window.__wruspDescartar(lote, indice);
+    indice++;
+  }
+  function entregarLote(x, y) {
+    const este = lote;
+    lote++; indice = 0;
+    return window.__wruspEntregar(x, y, este);
   }
 "#;
 
@@ -81,7 +100,7 @@ EMPUJE
 
   (async () => {
     empujar('Fichas.pdf', 'application/pdf', 'no soy un pdf de verdad');
-    await window.__wruspEntregar(60, 20);   // soltado sobre el mensaje
+    await entregarLote(60, 20);   // soltado sobre el mensaje
     informe([
       ['el fichero acaba adjuntado', porDonde !== ''],
       ['un PDF va a la entrada de documentos', porDonde === 'documentos'],
@@ -119,7 +138,7 @@ EMPUJE
 
   (async () => {
     empujar('foto.png', 'image/png', 'unos bytes');
-    await window.__wruspEntregar(60, 20);
+    await entregarLote(60, 20);
     informe([
       ['se adjunta por el soltado', adjuntos > 0],
       ['y una sola vez', adjuntos === 1],
@@ -153,7 +172,7 @@ EMPUJE
 
   (async () => {
     empujar('vacaciones.jpg', 'image/jpeg', 'unos bytes de foto');
-    await window.__wruspEntregar(60, 20);
+    await entregarLote(60, 20);
     informe([
       ['una imagen va a la entrada de medios', porDonde === 'medios'],
     ], 'por=' + (porDonde || 'ninguna') + ' · registro: ' + anotado.join(' / '));
@@ -193,7 +212,7 @@ EMPUJE
   (async () => {
     document.getElementById('caja').focus();
     empujar('captura.png', 'image/png', 'unos bytes de captura');
-    await window.__wruspEntregar(-1, -1);   // pegado: sin punto donde soltar
+    await entregarLote(-1, -1);   // pegado: sin punto donde soltar
     informe([
       ['se adjunta por el pegado', adjuntos > 0],
       ['y una sola vez, aunque no se reconozca el previsualizador', adjuntos === 1],
@@ -242,7 +261,7 @@ EMPUJE
   (async () => {
     const enlace = document.getElementById('enlace').getBoundingClientRect();
     empujar('Informe.pdf', 'application/pdf', 'no soy un pdf de verdad');
-    await window.__wruspEntregar(Math.round(enlace.left + 4), Math.round(enlace.top + 4));
+    await entregarLote(Math.round(enlace.left + 4), Math.round(enlace.top + 4));
     informe([
       ['se adjunta', adjuntos > 0],
       ['por la capa de soltado, no por la puerta de atrás', porDonde === 'capa'],
@@ -279,15 +298,98 @@ EMPUJE
   (async () => {
     document.getElementById('caja').focus();
     empujar('captura.png', 'image/png', 'primera');
-    const primera = window.__wruspEntregar(-1, -1);
+    const primera = entregarLote(-1, -1);
     await new Promise((listo) => setTimeout(listo, 50));
     empujar('captura.png', 'image/png', 'segunda');
-    await window.__wruspEntregar(-1, -1);
+    await entregarLote(-1, -1);
     await primera;
     informe([
       ['solo se adjunta una vez', adjuntos === 1],
       ['la segunda entrega se descarta y queda anotado', anotado.some((a) => a.startsWith('hay una entrega en curso'))],
     ], 'adjuntos=' + adjuntos + ' · registro: ' + anotado.join(' / '));
+  })();
+</script>
+"#;
+
+/// Maquetas 7 y 8 — un fichero que se rompe a medias (A03). Hasta la 0.4.26 su
+/// índice pasaba al siguiente y la página, que guardaba los trozos por índice,
+/// pegaba «AAA» delante de «BBB»: WhatsApp recibía `b.txt` con «AAABBB». Aquí
+/// se lee lo que de verdad llega al previsualizador, byte a byte.
+const RECIBE_Y_LEE: &str = r#"
+<div id="app">
+  <div id="main"><p id="mensaje">Un mensaje cualquiera del chat</p></div>
+  <div id="previsualizador" style="display:none"><span data-icon="send" style="display:inline-block;width:24px;height:24px"></span></div>
+</div>
+<script>SCRIPT</script>
+<script>
+EMPUJE
+  for (const tipo of ['dragenter', 'dragover'])
+    document.addEventListener(tipo, (e) => e.preventDefault(), true);
+  // El chat acepta el soltado y enseña el previsualizador. Lo recibido se
+  // guarda para leerlo después: nombre y contenido.
+  const recibidos = [];
+  document.getElementById('main').addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    for (const f of e.dataTransfer.files) recibidos.push(f);
+    document.getElementById('previsualizador').style.display = 'block';
+  });
+  const cerrarPrevisualizador = () => { document.getElementById('previsualizador').style.display = 'none'; };
+  const leer = async () => {
+    const leidos = [];
+    for (const f of recibidos.splice(0)) leidos.push(f.name + '=' + await f.text());
+    return leidos.join(',');
+  };
+"#;
+
+const FALLO_EN_EL_MISMO_LOTE: &str = r#"
+  (async () => {
+    // Un gesto con dos ficheros: A se rompe tras su primer trozo, B llega.
+    empujarRoto('AAA');
+    empujar('b.txt', 'text/plain', 'BBB');
+    await entregarLote(60, 20);
+    const primero = await leer();
+    cerrarPrevisualizador();
+    // Y otra vez en el mismo gesto, con el roto en medio de dos buenos.
+    empujar('c.txt', 'text/plain', 'CCC');
+    empujarRoto('AAA');
+    empujar('b.txt', 'text/plain', 'BBB');
+    await entregarLote(60, 20);
+    const segundo = await leer();
+    informe([
+      ['solo llega B, con sus bytes y ninguno de A', primero === 'b.txt=BBB'],
+      ['con el roto en medio llegan los dos buenos, enteros', segundo === 'c.txt=CCC,b.txt=BBB'],
+    ], 'primero: ' + primero + ' · segundo: ' + segundo + ' · registro: ' + anotado.join(' / '));
+  })();
+</script>
+"#;
+
+const FALLO_EN_EL_GESTO_ANTERIOR: &str = r#"
+  (async () => {
+    // Primer gesto: A deja un trozo y la entrega no llega a pedirse (la vista
+    // no contestó, Rust se quedó a medias). Ni siquiera se manda descartar.
+    window.__wruspTrozo(lote, 0, enBase64('AAA')[0]);
+    lote++; indice = 0;
+    // Segundo gesto: B, que antes heredaba el índice 0 y los bytes de A.
+    empujar('b.txt', 'text/plain', 'BBB');
+    await entregarLote(60, 20);
+    const primero = await leer();
+    cerrarPrevisualizador();
+    // Tercer gesto: a un fichero le falta un trozo (se perdió un `eval`) y la
+    // página lo nota por la longitud. No se entrega; el siguiente sí.
+    const [b64] = enBase64('DDD');
+    window.__wruspTrozo(lote, 0, b64);
+    window.__wruspFichero(lote, 0, 'd.txt', 'text/plain', 6);   // Rust leyó 6 bytes
+    indice = 1;
+    empujar('e.txt', 'text/plain', 'EEE');
+    await entregarLote(60, 20);
+    const segundo = await leer();
+    informe([
+      ['lo que dejó el gesto anterior no llega al siguiente', primero === 'b.txt=BBB'],
+      ['y queda anotado que se descartó', anotado.some((a) => a.startsWith('se descartan 1 resto'))],
+      ['un fichero al que le faltan bytes no se entrega', segundo === 'e.txt=EEE'],
+      ['y figura como descartado en el registro', anotado.some((a) => a.includes('«d.txt» llegó con 3 bytes de 6'))],
+    ], 'primero: ' + primero + ' · segundo: ' + segundo + ' · registro: ' + anotado.join(' / '));
   })();
 </script>
 "#;
@@ -395,6 +497,16 @@ fn main() {
         fallos.clone(),
     );
     correr("Dos Ctrl+V seguidos", DOS_ENTREGAS_SEGUIDAS, fallos.clone());
+    correr(
+        "Un fichero se rompe a medias y no se mezcla con el siguiente",
+        &format!("{RECIBE_Y_LEE}{FALLO_EN_EL_MISMO_LOTE}"),
+        fallos.clone(),
+    );
+    correr(
+        "Lo que dejó a medias un gesto no llega al siguiente",
+        &format!("{RECIBE_Y_LEE}{FALLO_EN_EL_GESTO_ANTERIOR}"),
+        fallos.clone(),
+    );
     println!();
     if fallos.get() > 0 {
         println!("{} maqueta(s) con fallos", fallos.get());

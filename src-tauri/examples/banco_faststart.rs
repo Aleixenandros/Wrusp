@@ -1088,6 +1088,116 @@ const GIF_FUERA_Y_VUELTA: &str = r#"
 </script>
 "#;
 
+/// Maqueta 17 — el mismo viaje de la maqueta 14, varias veces seguidas y
+/// contando lo que pasa (A07). En la auditoría de la 0.4.26 la maqueta 14
+/// falló una vez de trece: el GIF volvió al chat con su `data:`, sin pausar,
+/// con datos de sobra y el tiempo clavado en 0. Con una sola pasada no hay
+/// forma de saber si un cambio lo arregla. `WRUSP_BANCO_CICLOS=10` para los
+/// diez ciclos del criterio de aceptación; por defecto, dos.
+const GIF_VARIOS_CICLOS: &str = r#"
+<div id="caja"><video id="v" autoplay muted loop playsinline style="width:320px"></video></div>
+<script>SCRIPT</script>
+<script>
+  (async () => {
+    const bruto = atob(MP4_BASE64);
+    const bytes = new Uint8Array(bruto.length);
+    for (let i = 0; i < bruto.length; i++) bytes[i] = bruto.charCodeAt(i);
+    const espera = (ms) => new Promise((l) => setTimeout(l, ms));
+    const v = document.getElementById('v');
+    const eventos = [];
+    for (const tipo of ['play', 'playing', 'pause', 'waiting', 'stalled', 'suspend', 'emptied',
+      'loadedmetadata', 'loadeddata', 'canplay', 'seeking', 'error'])
+      v.addEventListener(tipo, () => eventos.push(tipo + '@' + v.currentTime.toFixed(2)));
+    // Lo que Wrusp anota va al registro; aquí se recoge.
+    const anotado = [];
+    window.__wruspOrden = (orden) => {
+      if (orden.startsWith('log/?m=')) anotado.push(decodeURIComponent(orden.slice(7)));
+    };
+    v.src = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }));
+    await espera(2500);
+    const arranco = !v.paused && v.currentTime > 0.3;
+
+    const ciclos = [];
+    let buenos = 0;
+    for (let n = 1; n <= CICLOS; n++) {
+      v.remove();
+      await espera(5500);
+      const desmontado = v.getAttribute('src') === null;
+      eventos.length = 0;
+      const t0 = performance.now();
+      let primerFotograma = -1;
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { primerFotograma = performance.now() - t0; });
+      document.getElementById('caja').appendChild(v);
+      await espera(3000);
+      const bien = desmontado && !v.paused && v.currentTime > 0.3;
+      if (bien) buenos++;
+      ciclos.push('c' + n + (bien ? ' bien' : ' MAL') + ' t=' + v.currentTime.toFixed(2)
+        + (desmontado ? '' : ' sin-desmontar') + (v.paused ? ' pausado' : '')
+        + ' datos=' + v.readyState + ' red=' + v.networkState
+        + ' fotograma=' + (primerFotograma < 0 ? 'ninguno' : Math.round(primerFotograma) + 'ms')
+        + ' ' + document.visibilityState
+        + (bien ? '' : ' [' + eventos.join(' ') + ']'));
+    }
+    informe([
+      ['el GIF arranca', arranco],
+      ['vuelve en marcha en los ' + CICLOS + ' ciclos', buenos === CICLOS],
+      ['sin errores de medio', !v.error],
+    ], ciclos.join(' ~ ') + (anotado.length ? ' ~ registro: ' + anotado.join(' / ') : ''));
+  })();
+</script>
+"#;
+
+/// Maqueta 18 — un GIF que el motor tiene suspendido acaba en marcha (A07).
+/// WebKitGTK «suspende» los vídeos silenciosos que cree fuera de la ventana
+/// (`MediaPlayerPrivateGStreamer::managePlayerSuspend`): guarda la orden de
+/// reproducir y la aplica cuando vuelven a verse. Leyendo su fuente, esa orden
+/// se puede perder si al volver el pipeline está prerrodando, y el elemento
+/// queda sin pausar, con datos de sobra y el tiempo clavado: justo lo que se
+/// vio en el GIF que volvía al chat sin avanzar. Aquí se busca ese cruce —un
+/// GIF que nace oculto, y por tanto suspendido, y se revela en mitad de un
+/// salto—; en las pruebas de diciembre de 2026 el motor salió solo de él las
+/// veces que se intentó, así que la maqueta no demuestra el fallo: cubre el
+/// camino, y la nota dice si se quedó clavado y si el vigía tuvo que actuar.
+const GIF_SUSPENDIDO: &str = r#"
+<div id="caja" style="display:none"><video id="v" autoplay muted loop playsinline style="width:320px"></video></div>
+<script>SCRIPT</script>
+<script>
+  (async () => {
+    const bruto = atob(MP4_BASE64);
+    const bytes = new Uint8Array(bruto.length);
+    for (let i = 0; i < bruto.length; i++) bytes[i] = bruto.charCodeAt(i);
+    const espera = (ms) => new Promise((l) => setTimeout(l, ms));
+    const anotado = [];
+    window.__wruspOrden = (orden) => {
+      if (orden.startsWith('log/?m=')) anotado.push(decodeURIComponent(orden.slice(7)));
+    };
+    const v = document.getElementById('v');
+    v.src = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }));
+    // Oculto: recibe la fuente, carga y «arranca» sin que el motor lo mueva.
+    await espera(2500);
+    const oculto = 'oculto: pausado=' + v.paused + ' datos=' + v.readyState + ' t=' + v.currentTime.toFixed(2);
+    // Un salto y, sin esperar a que termine, a la vista.
+    v.currentTime = Math.max(1, v.duration - 0.8);
+    document.getElementById('caja').style.display = '';
+    v.getBoundingClientRect();
+    await espera(1200);
+    const t1 = v.currentTime;
+    await espera(400);
+    const clavado = !v.paused && v.currentTime === t1;
+    // El vigía necesita dos tics de un segundo viéndolo quieto.
+    await espera(3500);
+    const t2 = v.currentTime;
+    await espera(600);
+    const enMarcha = !v.paused && v.currentTime !== t2;
+    informe([
+      ['el GIF revelado acaba en marcha', enMarcha],
+      ['sin errores de medio', !v.error],
+    ], oculto + ' · al revelarlo ' + (clavado ? 'se quedó clavado en ' : 'avanzaba, ') + t1.toFixed(2)
+      + ' · después t=' + v.currentTime.toFixed(2) + ' · registro: ' + anotado.join(' / '));
+  })();
+</script>
+"#;
+
 /// Maqueta 12 — la sonda con la que WhatsApp mide un vídeo (`MediaLoad`, en
 /// su código público, copiada paso a paso): un <video> suelto, fuera del
 /// documento, con `crossOrigin`, el blob, `load()` y `currentTime = 1`; espera
@@ -1177,6 +1287,73 @@ const REPRODUCTOR_COMET: &str = r#"
 </script>
 "#;
 
+/// Maqueta 16 — la pausa de un vídeo silenciado se respeta (A06). El vídeo
+/// del reproductor Comet no lleva `autoplay`: recibe su fuente sin esperar a
+/// `play()` para poder dar metadatos, y eso lo metía en el mismo saco que los
+/// GIF. El vigía, que reanuda los GIF que se quedan parados a la vista, lo
+/// volvía a poner en marcha a los dos segundos de pausarlo. Recibir la fuente
+/// no es querer reproducirse: solo se reanuda lo que la página pidió
+/// reproducir y no ha pedido pausar después.
+const PAUSA_RESPETADA: &str = r#"
+<div id="visor"><video muted playsinline loop style="width:320px"></video></div>
+<div style="height:3000px"></div>
+<script>SCRIPT</script>
+<script>
+  (async () => {
+    const bruto = atob(MP4_BASE64);
+    const bytes = new Uint8Array(bruto.length);
+    for (let i = 0; i < bruto.length; i++) bytes[i] = bruto.charCodeAt(i);
+    const espera = (ms) => new Promise((l) => setTimeout(l, ms));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }));
+    const v = document.querySelector('#visor video');
+    v.addEventListener('loadedmetadata', () => { v.play().catch(() => {}); }, { once: true });
+    v.setAttribute('src', url);
+    await espera(2500);
+    const arranco = !v.paused && v.currentTime > 0.3;
+
+    // El usuario pausa. Cinco segundos después tiene que seguir donde estaba.
+    v.pause();
+    const donde = v.currentTime;
+    await espera(5000);
+    const quieto = v.paused && Math.abs(v.currentTime - donde) < 0.05;
+    const tras5 = v.currentTime;
+
+    // Fuera de la pantalla y de vuelta: sigue en pausa.
+    scrollTo(0, 2000);
+    await espera(1500);
+    scrollTo(0, 0);
+    await espera(3000);
+    const sigue = v.paused && Math.abs(v.currentTime - donde) < 0.05;
+    const trasVolver = v.currentTime;
+
+    // Hasta que el usuario lo pulsa.
+    const antes = v.currentTime;
+    v.play().catch(() => {});
+    await espera(1500);
+    const reanuda = !v.paused && v.currentTime !== antes;
+
+    // Y uno en marcha que sale de la pantalla y vuelve sigue en marcha: la
+    // pausa de Wrusp al salir no es una pausa del usuario.
+    scrollTo(0, 2000);
+    await espera(1500);
+    scrollTo(0, 0);
+    await espera(3000);
+    const t1 = v.currentTime;
+    await espera(600);
+    const vuelveEnMarcha = !v.paused && v.currentTime !== t1;
+
+    informe([
+      ['arranca al llamar a play() desde loadedmetadata', arranco],
+      ['cinco segundos después de pausarlo sigue en pausa', quieto],
+      ['tras salir de pantalla y volver sigue en pausa', sigue],
+      ['se reanuda cuando lo pide el usuario', reanuda],
+      ['uno en marcha vuelve en marcha tras salir de pantalla', vuelveEnMarcha],
+      ['sin errores de medio', !v.error],
+    ], 'pausado en ' + donde.toFixed(2) + ' · a los 5 s ' + tras5.toFixed(2) + ' · tras volver ' + trasVolver.toFixed(2));
+  })();
+</script>
+"#;
+
 /// Descriptores del `dbus-broker` de la sesión de este usuario. Cada `<video>`
 /// con fuente abre una conexión propia al bus y no la suelta hasta que el
 /// recolector destruye el elemento (ADR-042): un banco con cientos de vídeos
@@ -1210,6 +1387,16 @@ fn fds_bus() -> Option<usize> {
 const FRENO_BUS: usize = 150;
 
 fn correr(nombre: &str, maqueta: &str, fallos: std::rc::Rc<std::cell::Cell<u32>>) {
+    correr_con_plazo(nombre, maqueta, fallos, 30);
+}
+
+/// `plazo`: segundos que se le dan a la maqueta para informar.
+fn correr_con_plazo(
+    nombre: &str,
+    maqueta: &str,
+    fallos: std::rc::Rc<std::cell::Cell<u32>>,
+    plazo: u32,
+) {
     let nombre_para_tiempo = nombre;
     let base_bus = fds_bus().unwrap_or(0);
     // `WRUSP_BANCO_SOLO=texto` corre solo las maquetas cuyo nombre lo contenga.
@@ -1284,7 +1471,7 @@ fn correr(nombre: &str, maqueta: &str, fallos: std::rc::Rc<std::cell::Cell<u32>>
     let espera: u32 = std::env::var("WRUSP_BANCO_ESPERA")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(30);
+        .unwrap_or(plazo);
     temporizador.set(Some(gtk::glib::timeout_add_seconds_local(
         espera,
         move || {
@@ -1417,6 +1604,27 @@ fn main() {
                 &GIF_FUERA_Y_VUELTA.replace("MP4_BASE64", &incrustado),
                 fallos.clone(),
             );
+            {
+                // `WRUSP_BANCO_CICLOS=10`: los diez ciclos seguidos de A07.
+                let ciclos: u32 = std::env::var("WRUSP_BANCO_CICLOS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2)
+                    .clamp(1, 20);
+                correr_con_plazo(
+                    "Un GIF sale del documento y vuelve varias veces seguidas",
+                    &GIF_VARIOS_CICLOS
+                        .replace("MP4_BASE64", &incrustado)
+                        .replace("CICLOS", &ciclos.to_string()),
+                    fallos.clone(),
+                    10 + ciclos * 9,
+                );
+            }
+            correr(
+                "Un GIF suspendido por el motor acaba en marcha al revelarlo",
+                &GIF_SUSPENDIDO.replace("MP4_BASE64", &incrustado),
+                fallos.clone(),
+            );
             correr(
                 "La sonda de WhatsApp mide el vídeo sin reproducirlo",
                 &SONDA_WHATSAPP.replace("MP4_BASE64", &incrustado),
@@ -1425,6 +1633,11 @@ fn main() {
             correr(
                 "Reproductor Comet sin atributo autoplay recibe metadatos y reproduce",
                 &REPRODUCTOR_COMET.replace("MP4_BASE64", &incrustado),
+                fallos.clone(),
+            );
+            correr(
+                "Un vídeo silenciado sin autoplay respeta la pausa",
+                &PAUSA_RESPETADA.replace("MP4_BASE64", &incrustado),
                 fallos.clone(),
             );
             if let Some(ordenado) = video_ordenado() {

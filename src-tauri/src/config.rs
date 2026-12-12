@@ -31,6 +31,53 @@ pub struct Account {
     /// ¿Notificaciones silenciadas para esta cuenta?
     #[serde(default)]
     pub muted: bool,
+    /// Conectar esta cuenta al iniciar Wrusp, además de la primera (F01). La
+    /// primera se abre siempre: es la que se ve al arrancar.
+    #[serde(default)]
+    pub open_at_start: bool,
+}
+
+impl Account {
+    /// Una cuenta recién creada, con los valores de fábrica.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            zoom: default_zoom(),
+            color: None,
+            muted: false,
+            open_at_start: false,
+        }
+    }
+}
+
+/// Cuánto enseña un aviso de escritorio (F02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotificationDetail {
+    /// Remitente, cuenta y mensaje.
+    #[default]
+    All,
+    /// Remitente y cuenta, con «Nuevo mensaje» en lugar del texto.
+    HideMessage,
+    /// Solo «Wrusp · Nuevo mensaje»: ni remitente ni cuenta.
+    AppOnly,
+}
+
+/// Una franja de silencio (F02): en esos días y horas no se avisa.
+///
+/// Las horas son minutos desde medianoche en hora local. Si `end` no es mayor
+/// que `start`, la franja cruza la medianoche y termina al día siguiente;
+/// `days` dice en qué días **empieza**.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietRule {
+    /// 0 = lunes … 6 = domingo.
+    pub days: Vec<u8>,
+    pub start: u16,
+    pub end: u16,
+    /// Cuentas a las que se aplica; vacío = todas.
+    #[serde(default)]
+    pub accounts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,8 +122,22 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub notifications: bool,
     /// Ocultar contenido del mensaje en notificaciones para mayor privacidad.
+    /// Desde la 0.4.27 manda `notification_detail`; este campo se sigue
+    /// escribiendo (`true` si se oculta algo) para que una versión anterior
+    /// que lea el mismo fichero no enseñe lo que el usuario pidió ocultar.
     #[serde(default)]
     pub notification_privacy: bool,
+    /// Cuánto enseñan los avisos (F02). Ausente en los ficheros anteriores a
+    /// la 0.4.27: entonces se deduce de `notification_privacy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_detail: Option<NotificationDetail>,
+    /// Franjas de silencio por días y cuenta (F02).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quiet_hours: Vec<QuietRule>,
+    /// Perfiles de cuentas borradas que aún no se han podido eliminar del
+    /// disco (A11): se reintenta al arrancar y desde Ajustes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_profile_cleanups: Vec<String>,
     /// Iniciar automáticamente al encender el equipo.
     #[serde(default)]
     pub autostart: bool,
@@ -185,11 +246,33 @@ impl Default for AppConfig {
             close_to_tray: default_true(),
             notifications: default_true(),
             notification_privacy: false,
+            notification_detail: None,
+            quiet_hours: Vec::new(),
+            pending_profile_cleanups: Vec::new(),
             autostart: false,
             save_failed_media: false,
             window: WindowGeometry::default(),
             spell_check: default_true(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Cuánto enseñan los avisos, venga del campo nuevo o del interruptor de
+    /// las versiones anteriores.
+    pub fn detail(&self) -> NotificationDetail {
+        self.notification_detail
+            .unwrap_or(if self.notification_privacy {
+                NotificationDetail::HideMessage
+            } else {
+                NotificationDetail::All
+            })
+    }
+
+    /// Fija el nivel y mantiene en paso el interruptor antiguo.
+    pub fn set_detail(&mut self, detail: NotificationDetail) {
+        self.notification_detail = Some(detail);
+        self.notification_privacy = detail != NotificationDetail::All;
     }
 }
 
@@ -202,8 +285,20 @@ pub struct Folders {
     pub download_default: String,
     pub temp_dir: String,
     pub temp_default: String,
+    /// La que usa esta ejecución: los temporales y los registros se fijan al
+    /// arrancar, así que un cambio queda pendiente hasta reiniciar (A15).
+    pub temp_active: String,
     pub log_dir: String,
     pub log_default: String,
+    pub log_active: String,
+}
+
+/// La carpeta de temporales del sistema, tal como estaba antes de que
+/// `apply_temp_dir_env` pusiera la configurada en `TMPDIR`.
+static SYSTEM_TMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn system_temp_dir() -> PathBuf {
+    SYSTEM_TMP.get().cloned().unwrap_or_else(std::env::temp_dir)
 }
 
 fn system_download_dir() -> PathBuf {
@@ -270,6 +365,7 @@ fn comando_del_escritorio(programa: &str) -> std::process::Command {
 }
 
 pub fn apply_temp_dir_env() {
+    let _ = SYSTEM_TMP.set(std::env::temp_dir());
     let Some(cfg) = load_from_disk() else {
         return;
     };
@@ -326,14 +422,25 @@ pub fn get_folders(state: tauri::State<'_, ConfigState>) -> Folders {
         download_dir: cfg.download_dir.clone(),
         download_default: system_download_dir().display().to_string(),
         temp_dir: cfg.temp_dir.clone(),
-        temp_default: std::env::temp_dir().display().to_string(),
+        temp_default: system_temp_dir().display().to_string(),
+        temp_active: std::env::temp_dir().display().to_string(),
         log_dir: cfg.log_dir.clone(),
         log_default: crate::logs::default_dir().display().to_string(),
+        log_active: crate::logs::active_dir().display().to_string(),
     }
 }
 
 /// Valida que la ruta sea utilizable como destino: absoluta y escribible.
+///
+/// La sonda de escritura lleva un nombre que nadie más puede tener —proceso,
+/// reloj y un contador— y se crea en exclusiva (`create_new`): hasta la
+/// 0.4.26 se llamaba siempre `.wrusp-write-test`, se escribía con `fs::write`
+/// y se borraba después, así que un fichero del usuario con ese nombre
+/// desaparecía al validar la carpeta (A02). Solo se borra la sonda que esta
+/// llamada ha creado.
 fn validate_dir(path: &str) -> Result<(), String> {
+    static SONDA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     if path.is_empty() {
         return Ok(()); // vacío = usar la del sistema
     }
@@ -342,10 +449,35 @@ fn validate_dir(path: &str) -> Result<(), String> {
         return Err("La ruta debe ser absoluta".into());
     }
     fs::create_dir_all(&p).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
-    let probe = p.join(".wrusp-write-test");
-    fs::write(&probe, b"").map_err(|e| format!("La carpeta no es escribible: {e}"))?;
-    let _ = fs::remove_file(&probe);
-    Ok(())
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut ultimo = None;
+    for _ in 0..8 {
+        let n = SONDA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = p.join(format!(
+            ".wrusp-sonda-{}-{nanos}-{n}.tmp",
+            std::process::id()
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                return Ok(());
+            }
+            // Ese nombre ya existe y no es nuestro: no se toca, se prueba otro.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => ultimo = Some(e),
+            Err(e) => return Err(format!("La carpeta no es escribible: {e}")),
+        }
+    }
+    Err(format!(
+        "La carpeta no es escribible: {}",
+        ultimo.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 #[tauri::command]
@@ -377,11 +509,17 @@ pub fn set_log_dir(app: AppHandle, path: String) -> Result<(), String> {
 
 /// Abre la carpeta de registros en el gestor de ficheros.
 #[tauri::command]
-pub fn open_log_dir(state: tauri::State<'_, ConfigState>) -> Result<(), String> {
-    let dir = crate::logs::effective_dir(&state.0.lock().unwrap().log_dir);
-    fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+pub fn open_log_dir() -> Result<(), String> {
+    // La carpeta en la que se está escribiendo ahora, no la que se acabe de
+    // elegir en ajustes: esa no se usa hasta reiniciar (A15).
+    open_folder(&crate::logs::active_dir())
+}
+
+/// Abre una carpeta en el gestor de ficheros, creándola si hace falta.
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
     abridor()
-        .arg(&dir)
+        .arg(dir)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("No se pudo abrir la carpeta: {e}"))
@@ -393,8 +531,10 @@ pub fn open_log_dir(state: tauri::State<'_, ConfigState>) -> Result<(), String> 
 pub struct Toggles {
     pub close_to_tray: bool,
     pub notifications: bool,
-    pub notification_privacy: bool,
     pub autostart: bool,
+    /// ¿Sabe Wrusp arrancar con el equipo en este sistema? Donde no, la
+    /// página esconde el interruptor en vez de enseñar uno que no hace nada.
+    pub autostart_supported: bool,
     pub save_failed_media: bool,
     pub spell_check: bool,
 }
@@ -405,8 +545,11 @@ pub fn get_toggles(state: tauri::State<'_, ConfigState>) -> Toggles {
     Toggles {
         close_to_tray: cfg.close_to_tray,
         notifications: cfg.notifications,
-        notification_privacy: cfg.notification_privacy,
-        autostart: cfg.autostart,
+        // Lo que hay de verdad en el escritorio, no lo que se guardó: si
+        // alguien borró el fichero a mano, o no se pudo escribir, el
+        // interruptor lo dice (A16).
+        autostart: autostart_actual().unwrap_or(cfg.autostart),
+        autostart_supported: autostart_actual().is_some(),
         save_failed_media: cfg.save_failed_media,
         spell_check: cfg.spell_check,
     }
@@ -417,65 +560,127 @@ fn autostart_desktop_file() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("autostart").join("wrusp.desktop"))
 }
 
+/// ¿Está puesto el autoarranque en el escritorio? `None` donde no se sabe
+/// poner.
 #[cfg(target_os = "linux")]
-pub fn set_autostart_enabled(enabled: bool) {
-    let Some(path) = autostart_desktop_file() else {
-        return;
-    };
-    if enabled {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let exe = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "wrusp".into());
-        let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=Wrusp\nComment=Cliente no oficial de WhatsApp\nExec=\"{exe}\" --hidden\nIcon=wrusp\nTerminal=false\nCategories=Network;InstantMessaging;\n"
-        );
-        let _ = fs::write(path, desktop);
-    } else if path.exists() {
-        let _ = fs::remove_file(path);
-    }
+fn autostart_actual() -> Option<bool> {
+    autostart_desktop_file().map(|ruta| ruta.is_file())
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn set_autostart_enabled(_enabled: bool) {}
+fn autostart_actual() -> Option<bool> {
+    None
+}
+
+/// La orden con la que el escritorio debe lanzar Wrusp al iniciar sesión.
+///
+/// El ejecutable en marcha no siempre vale: dentro de un AppImage es una ruta
+/// de un montaje temporal que no existirá en el arranque siguiente, y en
+/// Flatpak, una ruta de dentro del sandbox. Ambos dicen cómo se les lanza.
+#[cfg(target_os = "linux")]
+fn autostart_exec(appimage: Option<&str>, flatpak_id: Option<&str>, exe: Option<&Path>) -> String {
+    let entre_comillas = |ruta: &str| {
+        // Las reglas de `Exec=` de la especificación de entradas de escritorio.
+        let mut salida = String::from("\"");
+        for c in ruta.chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                salida.push('\\');
+            }
+            salida.push(c);
+        }
+        salida.push('"');
+        salida
+    };
+    if let Some(id) = flatpak_id.filter(|id| !id.is_empty()) {
+        return format!("flatpak run {id} --hidden");
+    }
+    if let Some(ruta) = appimage.filter(|ruta| !ruta.is_empty()) {
+        return format!("{} --hidden", entre_comillas(ruta));
+    }
+    match exe {
+        Some(ruta) => format!("{} --hidden", entre_comillas(&ruta.display().to_string())),
+        None => "wrusp --hidden".to_string(),
+    }
+}
+
+/// Escribe o quita la entrada de autoarranque en `ruta`, y dice si lo logró.
+#[cfg(target_os = "linux")]
+fn write_autostart(ruta: &Path, enabled: bool, exec: &str) -> Result<(), String> {
+    if !enabled {
+        return match fs::remove_file(ruta) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("No se pudo quitar el inicio automático: {e}")),
+        };
+    }
+    if let Some(parent) = ruta.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("No se pudo crear la carpeta de inicio automático: {e}"))?;
+    }
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=Wrusp\nComment=Cliente no oficial de WhatsApp\nExec={exec}\nIcon=wrusp\nTerminal=false\nCategories=Network;InstantMessaging;\n"
+    );
+    fs::write(ruta, desktop).map_err(|e| format!("No se pudo activar el inicio automático: {e}"))
+}
+
+/// Pone o quita el arranque con el equipo. Hasta la 0.4.26 los fallos se
+/// tragaban: con la ruta ocupada o sin permiso, el interruptor quedaba
+/// encendido y Wrusp no arrancaba (A16).
+#[cfg(target_os = "linux")]
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let ruta = autostart_desktop_file()
+        .ok_or_else(|| "No se encontró la carpeta de configuración del escritorio".to_string())?;
+    let exec = autostart_exec(
+        std::env::var("APPIMAGE").ok().as_deref(),
+        std::env::var("FLATPAK_ID").ok().as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    );
+    write_autostart(&ruta, enabled, &exec)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Err("El inicio automático no está disponible en este sistema".into())
+}
 
 #[tauri::command]
 pub fn set_toggle(app: AppHandle, name: String, enabled: bool) -> Result<(), String> {
-    mutate(&app, |cfg| match name.as_str() {
-        "closeToTray" => {
-            cfg.close_to_tray = enabled;
-            Ok(())
-        }
-        "notifications" => {
-            cfg.notifications = enabled;
-            Ok(())
-        }
-        "notificationPrivacy" => {
-            cfg.notification_privacy = enabled;
-            Ok(())
-        }
-        "autostart" => {
-            cfg.autostart = enabled;
-            Ok(())
-        }
-        "saveFailedMedia" => {
-            cfg.save_failed_media = enabled;
-            Ok(())
-        }
-        "spellCheck" => {
-            cfg.spell_check = enabled;
-            Ok(())
-        }
-        other => Err(format!("Ajuste desconocido: {other}")),
+    let anterior = mutate(&app, |cfg| {
+        let campo = match name.as_str() {
+            "closeToTray" => &mut cfg.close_to_tray,
+            "notifications" => &mut cfg.notifications,
+            "autostart" => &mut cfg.autostart,
+            "saveFailedMedia" => &mut cfg.save_failed_media,
+            "spellCheck" => &mut cfg.spell_check,
+            other => return Err(format!("Ajuste desconocido: {other}")),
+        };
+        Ok(std::mem::replace(campo, enabled))
     })?;
     // El fichero de autoarranque se toca solo cuando el ajuste ya quedó
-    // persistido; si el guardado falla, escritorio y configuración no divergen.
+    // persistido; si el guardado falla, escritorio y configuración no
+    // divergen. Y si lo que falla es el fichero, el ajuste vuelve a como
+    // estaba y el error llega a la página.
     if name == "autostart" {
-        set_autostart_enabled(enabled);
+        if let Err(err) = set_autostart_enabled(enabled) {
+            let _ = mutate(&app, |cfg| {
+                cfg.autostart = anterior;
+                Ok(())
+            });
+            return Err(err);
+        }
     }
     Ok(())
+}
+
+/// Lo que se sabe de un decodificador. «No comprobado» no es «no está»: sin
+/// `gst-inspect-1.0` en el sistema no hay forma de mirar, y decir «no
+/// detectado» mandaba a instalar códecs que ya estaban (A14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Presence {
+    Ok,
+    Missing,
+    Unchecked,
 }
 
 /// Diagnóstico del sistema y estado de los componentes.
@@ -483,9 +688,12 @@ pub fn set_toggle(app: AppHandle, name: String, enabled: bool) -> Result<(), Str
 #[serde(rename_all = "camelCase")]
 pub struct SystemDiagnostics {
     pub webkit_version: String,
-    pub has_h264_decoder: bool,
+    pub h264: Presence,
+    /// Nombre del decodificador de H.264 encontrado; vacío si no hay.
     pub h264_decoder_name: String,
-    pub has_aac_decoder: bool,
+    pub aac: Presence,
+    /// Nombre del decodificador de AAC encontrado; vacío si no hay.
+    pub aac_decoder_name: String,
     pub gstreamer_cache_size: u64,
     pub profiles_size: u64,
     pub log_size: u64,
@@ -509,50 +717,58 @@ fn dir_size(path: &std::path::Path) -> u64 {
 }
 
 #[tauri::command]
-pub async fn get_diagnostics(
-    state: tauri::State<'_, ConfigState>,
-) -> Result<SystemDiagnostics, String> {
-    let log_dir = state.0.lock().unwrap().log_dir.clone();
-    Ok(collect_diagnostics(&log_dir))
+pub async fn get_diagnostics() -> Result<SystemDiagnostics, String> {
+    Ok(collect_diagnostics())
 }
 
-/// Lanza `gst-inspect-1.0` tres veces y recorre la carpeta de perfiles: por
+/// Pregunta a `gst-inspect-1.0` por un elemento.
+fn gst_inspect(elemento: &str) -> Presence {
+    match std::process::Command::new("gst-inspect-1.0")
+        .arg(elemento)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(estado) if estado.success() => Presence::Ok,
+        Ok(_) => Presence::Missing,
+        // No se pudo ni lanzar: no está instalado, y no se sabe nada.
+        Err(_) => Presence::Unchecked,
+    }
+}
+
+/// Decodificadores de H.264, del mejor al peor, y de AAC.
+const H264_DECODERS: [(&str, &str); 2] = [
+    ("avdec_h264", "avdec_h264 (FFmpeg / libavcodec)"),
+    ("openh264dec", "openh264dec (Baseline)"),
+];
+const AAC_DECODERS: [(&str, &str); 3] = [
+    ("avdec_aac", "avdec_aac (FFmpeg / libavcodec)"),
+    ("fdkaacdec", "fdkaacdec (Fraunhofer FDK)"),
+    ("faad", "faad (FAAD2)"),
+];
+
+/// El primero de `candidatos` que esté. Con el inspector como parámetro para
+/// poder probar los tres desenlaces sin depender de lo instalado.
+fn find_decoder(
+    candidatos: &[(&str, &str)],
+    inspect: &dyn Fn(&str) -> Presence,
+) -> (Presence, String) {
+    for (elemento, nombre) in candidatos {
+        match inspect(elemento) {
+            Presence::Ok => return (Presence::Ok, (*nombre).to_string()),
+            Presence::Unchecked => return (Presence::Unchecked, String::new()),
+            Presence::Missing => {}
+        }
+    }
+    (Presence::Missing, String::new())
+}
+
+/// Lanza `gst-inspect-1.0` varias veces y recorre la carpeta de perfiles: por
 /// eso los comandos que la usan son asíncronos y no la llaman con el cerrojo
 /// de la configuración cogido (ADR-028, ADR-048).
-fn collect_diagnostics(log_dir: &str) -> SystemDiagnostics {
-    let mut has_h264 = false;
-    let mut h264_name = "No detectado".to_string();
-    let mut has_aac = false;
-
-    // Comprobar con gst-inspect-1.0 si está disponible
-    if let Ok(out) = std::process::Command::new("gst-inspect-1.0")
-        .arg("avdec_h264")
-        .output()
-    {
-        if out.status.success() {
-            has_h264 = true;
-            h264_name = "avdec_h264 (FFmpeg / libavcodec)".to_string();
-        }
-    }
-    if !has_h264 {
-        if let Ok(out) = std::process::Command::new("gst-inspect-1.0")
-            .arg("openh264dec")
-            .output()
-        {
-            if out.status.success() {
-                has_h264 = true;
-                h264_name = "openh264dec (Baseline)".to_string();
-            }
-        }
-    }
-    if let Ok(out) = std::process::Command::new("gst-inspect-1.0")
-        .arg("avdec_aac")
-        .output()
-    {
-        if out.status.success() {
-            has_aac = true;
-        }
-    }
+fn collect_diagnostics() -> SystemDiagnostics {
+    let (h264, h264_decoder_name) = find_decoder(&H264_DECODERS, &gst_inspect);
+    let (aac, aac_decoder_name) = find_decoder(&AAC_DECODERS, &gst_inspect);
 
     // Tamaño de caché de GStreamer
     let gst_cache_dir = dirs::cache_dir()
@@ -564,8 +780,8 @@ fn collect_diagnostics(log_dir: &str) -> SystemDiagnostics {
     let prof_dir = profiles_root_dir();
     let profiles_size = dir_size(&prof_dir);
 
-    // Tamaño de logs
-    let log_path = crate::logs::effective_dir(log_dir).join("wrusp.log");
+    // Tamaño del registro en el que se está escribiendo (A15).
+    let log_path = crate::logs::active_dir().join("wrusp.log");
     let log_size = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
 
     #[cfg(target_os = "linux")]
@@ -584,9 +800,10 @@ fn collect_diagnostics(log_dir: &str) -> SystemDiagnostics {
 
     SystemDiagnostics {
         webkit_version,
-        has_h264_decoder: has_h264,
-        h264_decoder_name: h264_name,
-        has_aac_decoder: has_aac,
+        h264,
+        h264_decoder_name,
+        aac,
+        aac_decoder_name,
         gstreamer_cache_size: gst_cache_size,
         profiles_size,
         log_size,
@@ -600,12 +817,11 @@ fn collect_diagnostics(log_dir: &str) -> SystemDiagnostics {
 /// final y se retrocede a trozos hasta juntar los saltos de línea que hagan
 /// falta. Leer 5 MB para enseñar 300 líneas es trabajo y memoria por nada.
 #[tauri::command]
-pub fn get_log_tail(state: tauri::State<'_, ConfigState>, lines: usize) -> Result<String, String> {
-    let log_dir = {
-        let cfg = state.0.lock().unwrap();
-        crate::logs::effective_dir(&cfg.log_dir)
-    };
-    tail_of_file(&log_dir.join("wrusp.log"), lines)
+pub fn get_log_tail(lines: usize) -> Result<String, String> {
+    // El fichero en el que se escribe en esta ejecución: tras cambiar la
+    // carpeta en ajustes, el escritor sigue en la anterior hasta reiniciar, y
+    // el visor leía una carpeta en la que no había nada (A15).
+    tail_of_file(&crate::logs::active_dir().join("wrusp.log"), lines)
 }
 
 /// Cuánto se lee de golpe al retroceder desde el final del fichero.
@@ -662,15 +878,12 @@ pub async fn diagnostic_report(
     app: AppHandle,
     state: tauri::State<'_, ConfigState>,
 ) -> Result<String, String> {
-    let (log_dir, cuentas) = {
-        let cfg = state.0.lock().unwrap();
-        (cfg.log_dir.clone(), cfg.accounts.len())
-    };
-    let diag = collect_diagnostics(&log_dir);
-    let ventana = app
-        .get_webview_window(crate::shell::MAIN_WINDOW)
-        .or_else(|| app.webview_windows().values().next().cloned());
-    let pantalla = match ventana {
+    let cuentas = state.0.lock().unwrap().accounts.len();
+    let diag = collect_diagnostics();
+    // La ventana de Wrusp es una `Window` con vistas hijas, no una
+    // `WebviewWindow`: buscándola como lo segundo no se encontraba nunca y el
+    // informe decía siempre «sin ventana» (A18).
+    let pantalla = match app.get_window(crate::shell::MAIN_WINDOW) {
         Some(w) => match (w.inner_size(), w.scale_factor()) {
             (Ok(size), Ok(escala)) => format!("{}×{} px, escala {escala}", size.width, size.height),
             _ => "desconocida".to_string(),
@@ -831,21 +1044,20 @@ fn report_markdown(
     fila("Wrusp", env!("CARGO_PKG_VERSION").to_string());
     fila("Sistema", format!("{sistema} ({})", diag.os_info));
     fila("Motor", diag.webkit_version.clone());
+    // Las mismas tres respuestas que da el panel de ajustes, con las mismas
+    // palabras: el informe y la pantalla no pueden contar cosas distintas.
+    let decodificador = |estado: Presence, nombre: &str| match estado {
+        Presence::Ok => nombre.to_string(),
+        Presence::Missing => "no detectado".to_string(),
+        Presence::Unchecked => "no comprobado (falta gst-inspect-1.0)".to_string(),
+    };
     fila(
         "Decodificador H.264",
-        if diag.has_h264_decoder {
-            diag.h264_decoder_name.clone()
-        } else {
-            "no detectado".to_string()
-        },
+        decodificador(diag.h264, &diag.h264_decoder_name),
     );
     fila(
         "Decodificador AAC",
-        if diag.has_aac_decoder {
-            "avdec_aac".to_string()
-        } else {
-            "no detectado".to_string()
-        },
+        decodificador(diag.aac, &diag.aac_decoder_name),
     );
     fila("Ventana", pantalla.to_string());
     fila("Cuentas configuradas", cuentas.to_string());
@@ -877,28 +1089,56 @@ fn report_markdown(
     salida
 }
 
-/// Borra los ficheros de caché del registro de GStreamer para forzar su reescaneo al reiniciar.
+/// Borra los ficheros de caché del registro de GStreamer para forzar su
+/// reescaneo al reiniciar. Devuelve cuántos ha borrado.
 #[tauri::command]
-pub fn clear_gstreamer_cache() -> Result<(), String> {
+pub fn clear_gstreamer_cache() -> Result<usize, String> {
     let Some(gst_cache_dir) = dirs::cache_dir().map(|c| c.join("gstreamer-1.0")) else {
         return Err("No se encontró la carpeta de caché".into());
     };
-    if !gst_cache_dir.exists() {
-        return Ok(());
+    clear_registry_cache(&gst_cache_dir)
+}
+
+/// Borra los `registry.*` de `dir`. Hasta la 0.4.26 cualquier fallo se daba
+/// por bueno: una ruta que era un fichero, una carpeta sin permiso o un
+/// borrado a medias acababan en «Caché borrada con éxito» (A14).
+fn clear_registry_cache(dir: &Path) -> Result<usize, String> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        // Sin carpeta no hay caché que borrar: es un éxito, y se dice que no
+        // había nada.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("No se pudo consultar la carpeta de caché: {e}")),
+    };
+    if !meta.is_dir() {
+        return Err(format!(
+            "{} no es una carpeta: no se ha tocado",
+            dir.display()
+        ));
     }
-    if let Ok(entries) = fs::read_dir(&gst_cache_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .file_name()
-                .map(|n| n.to_string_lossy().starts_with("registry."))
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_file(path);
-            }
+    let entradas =
+        fs::read_dir(dir).map_err(|e| format!("No se pudo leer la carpeta de caché: {e}"))?;
+    let (mut borrados, mut fallidos) = (0usize, Vec::new());
+    for entrada in entradas {
+        let entrada = entrada.map_err(|e| format!("No se pudo leer la carpeta de caché: {e}"))?;
+        let nombre = entrada.file_name().to_string_lossy().into_owned();
+        if !nombre.starts_with("registry.") {
+            continue;
+        }
+        match fs::remove_file(entrada.path()) {
+            Ok(()) => borrados += 1,
+            Err(e) => fallidos.push(format!("{nombre} ({e})")),
         }
     }
-    Ok(())
+    if fallidos.is_empty() {
+        Ok(borrados)
+    } else {
+        Err(format!(
+            "Se borraron {borrados} de {} ficheros; no se pudo con: {}",
+            borrados + fallidos.len(),
+            fallidos.join(", ")
+        ))
+    }
 }
 
 /// Resultado de intentar reservar un destino en exclusiva.
@@ -1185,6 +1425,93 @@ pub fn open_external(url: String) -> Result<(), String> {
         .map_err(|e| format!("No se pudo abrir el navegador: {e}"))
 }
 
+/// Qué se le pide al selector del escritorio.
+#[derive(Clone, Copy)]
+enum Pick {
+    Folder,
+    /// Un fichero de preferencias exportado (F03).
+    PreferencesFile,
+}
+
+/// Los selectores que se prueban, en orden, con sus argumentos.
+fn pickers(what: Pick) -> Vec<(&'static str, Vec<&'static str>)> {
+    match what {
+        Pick::Folder => vec![
+            (
+                "zenity",
+                vec!["--file-selection", "--directory", "--title=Elegir carpeta"],
+            ),
+            (
+                "kdialog",
+                vec!["--getexistingdirectory", "--title", "Elegir carpeta"],
+            ),
+            (
+                "qarma",
+                vec!["--file-selection", "--directory", "--title=Elegir carpeta"],
+            ),
+        ],
+        Pick::PreferencesFile => vec![
+            (
+                "zenity",
+                vec![
+                    "--file-selection",
+                    "--title=Elegir fichero de preferencias",
+                    "--file-filter=Preferencias de Wrusp | *.json",
+                ],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--getopenfilename",
+                    ".",
+                    "*.json",
+                    "--title",
+                    "Elegir fichero de preferencias",
+                ],
+            ),
+            (
+                "qarma",
+                vec!["--file-selection", "--title=Elegir fichero de preferencias"],
+            ),
+        ],
+    }
+}
+
+/// Recorre los selectores hasta dar con uno que exista y devuelve lo que
+/// diga: una ruta, o `None` si el usuario canceló.
+///
+/// Solo se pasa al siguiente cuando el programa **no existe**. Hasta la
+/// 0.4.26 también se pasaba cuando el usuario cancelaba, así que en un equipo
+/// con zenity y kdialog cerrar el primer diálogo abría el segundo (A16).
+/// Con el lanzador como parámetro para poder probarlo sin diálogos.
+fn pick_with(
+    candidatos: &[(&str, Vec<&str>)],
+    lanzar: &mut dyn FnMut(&str, &[&str]) -> io::Result<std::process::Output>,
+) -> Result<Option<String>, String> {
+    for (programa, argumentos) in candidatos {
+        let salida = match lanzar(programa, argumentos) {
+            Ok(salida) => salida,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("No se pudo abrir {programa}: {e}")),
+        };
+        if !salida.status.success() {
+            return Ok(None); // cancelado: aquí acaba la operación
+        }
+        let ruta = String::from_utf8_lossy(&salida.stdout).trim().to_string();
+        return Ok((!ruta.is_empty()).then_some(ruta));
+    }
+    Err(
+        "No hay selector de ficheros instalado (zenity, kdialog o qarma): escribe la ruta a mano"
+            .into(),
+    )
+}
+
+fn pick(what: Pick) -> Result<Option<String>, String> {
+    pick_with(&pickers(what), &mut |programa, argumentos| {
+        comando_del_escritorio(programa).args(argumentos).output()
+    })
+}
+
 /// Abre el selector de carpetas del escritorio y devuelve la ruta elegida.
 ///
 /// Prueba en cascada: zenity (GTK), kdialog (KDE/Qt) o qarma; si no hay
@@ -1194,44 +1521,14 @@ pub fn open_external(url: String) -> Result<(), String> {
 /// usuario elija dejaba la ventana sin atender mientras el selector estaba
 /// abierto (ADR-028).
 #[tauri::command]
-pub async fn pick_folder() -> Option<String> {
-    // 1. Zenity (GNOME / GTK)
-    if let Ok(out) = comando_del_escritorio("zenity")
-        .args(["--file-selection", "--directory", "--title=Elegir carpeta"])
-        .output()
-    {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Some(path);
-            }
-        }
-    }
-    // 2. Kdialog (KDE / Qt)
-    if let Ok(out) = comando_del_escritorio("kdialog")
-        .args(["--getexistingdirectory", "--title", "Elegir carpeta"])
-        .output()
-    {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Some(path);
-            }
-        }
-    }
-    // 3. Qarma (clon de zenity en Qt)
-    if let Ok(out) = comando_del_escritorio("qarma")
-        .args(["--file-selection", "--directory", "--title=Elegir carpeta"])
-        .output()
-    {
-        if out.status.success() {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Some(path);
-            }
-        }
-    }
-    None
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    pick(Pick::Folder)
+}
+
+/// Lo mismo para elegir el fichero de preferencias que se quiere importar.
+#[tauri::command]
+pub async fn pick_preferences_file() -> Result<Option<String>, String> {
+    pick(Pick::PreferencesFile)
 }
 
 /// Estado global gestionado por Tauri.
@@ -1257,40 +1554,383 @@ pub fn profiles_dir(app: &AppHandle) -> PathBuf {
     path
 }
 
-pub fn load(app: &AppHandle) -> AppConfig {
-    let Some(path) = config_path(app) else {
-        return AppConfig::default();
-    };
-    let mut cfg = load_config_file(&path);
-    sanitize_accounts(&mut cfg.accounts);
-    cfg
+/// Qué pasó al leer `config.json` cuando no se pudo usar (A01).
+#[derive(Clone, Debug)]
+pub struct ConfigProblem {
+    /// El motivo, para Ajustes y para el registro.
+    pub reason: String,
+    /// Copia comprobada, byte a byte, del fichero que no se pudo leer.
+    pub rescue: Option<PathBuf>,
+    /// Por qué no hay copia, si no la hay.
+    pub rescue_error: Option<String>,
 }
 
-/// Lee la configuración del disco. Un fichero ausente es la primera ejecución;
-/// uno ilegible se aparta a `config.json.corrupto` en vez de tratarlo como
-/// vacío: es la única copia de las cuentas del usuario, y el siguiente guardado
-/// la pisaría sin que nadie se enterase.
-fn load_config_file(path: &Path) -> AppConfig {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(_) => return AppConfig::default(),
+/// `Some` mientras la configuración del disco esté sin resolver: con ella
+/// puesta, **nada se escribe en `config.json`**. Hasta la 0.4.26, un fichero
+/// ilegible se trataba como una instalación nueva, y a los pocos segundos el
+/// guardado de la geometría de la ventana escribía encima la configuración
+/// vacía: la lista de cuentas y las preferencias desaparecían sin copia y
+/// sin que nadie tocara nada (A01).
+pub struct ConfigHealth(pub Mutex<Option<ConfigProblem>>);
+
+/// Lo que da de sí la lectura de `config.json`.
+enum Loaded {
+    /// No hay fichero (o está vacío): primera ejecución.
+    Fresh,
+    /// Leído y entendido, con sus bytes para la copia de seguridad.
+    Read(Box<AppConfig>, Vec<u8>),
+    /// Está, pero no se puede usar. Con los bytes, si se llegaron a leer.
+    Unreadable {
+        reason: String,
+        bytes: Option<Vec<u8>>,
+    },
+}
+
+/// Lee la configuración del disco. **Solo un fichero que no existe** es una
+/// primera ejecución; cualquier otro fallo —permiso denegado, un byte que no
+/// es UTF-8, un JSON cortado— es un fichero que hay que conservar.
+fn read_config_file(path: &Path) -> Loaded {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Fresh,
+        Err(e) => {
+            return Loaded::Unreadable {
+                reason: format!("no se pudo leer ({e})"),
+                bytes: None,
+            }
+        }
     };
-    match serde_json::from_str(&raw) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            let rescate = unique_path(path.with_extension("json.corrupto"));
-            match fs::rename(path, &rescate) {
-                Ok(()) => eprintln!(
-                    "wrusp: config.json ilegible ({err}); se conserva en {} y se arranca con la configuración por defecto",
-                    rescate.display()
+    // Vacío no lleva nada que perder: es lo mismo que no tenerlo.
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Loaded::Fresh;
+    }
+    match serde_json::from_slice::<AppConfig>(&bytes) {
+        Ok(cfg) => Loaded::Read(Box::new(cfg), bytes),
+        Err(e) => Loaded::Unreadable {
+            reason: format!("su contenido no es una configuración válida ({e})"),
+            bytes: Some(bytes),
+        },
+    }
+}
+
+/// Resultado de cargar: la configuración con la que se arranca, el problema
+/// si lo hubo y, si se leyó bien, sus bytes para la copia de seguridad.
+struct LoadOutcome {
+    cfg: AppConfig,
+    problem: Option<ConfigProblem>,
+    good_bytes: Option<Vec<u8>>,
+}
+
+fn load_config_file(path: &Path) -> LoadOutcome {
+    match read_config_file(path) {
+        Loaded::Fresh => LoadOutcome {
+            cfg: AppConfig::default(),
+            problem: None,
+            good_bytes: None,
+        },
+        Loaded::Read(cfg, bytes) => LoadOutcome {
+            cfg: *cfg,
+            problem: None,
+            good_bytes: Some(bytes),
+        },
+        Loaded::Unreadable { reason, bytes } => {
+            let (rescue, rescue_error) = match bytes {
+                Some(bytes) => match rescue_copy(path, &bytes) {
+                    Ok(copia) => (Some(copia), None),
+                    Err(err) => (None, Some(err)),
+                },
+                None => (
+                    None,
+                    Some("no se pudo leer, así que no hay nada que copiar: el original sigue en su sitio".to_string()),
                 ),
-                Err(e) => eprintln!(
-                    "wrusp: config.json ilegible ({err}) y no se pudo apartar ({e}); se arranca con la configuración por defecto"
+            };
+            match (&rescue, &rescue_error) {
+                (Some(copia), _) => eprintln!(
+                    "wrusp: config.json no se puede usar: {reason}. El original no se toca, hay copia comprobada en {} y no se guardará nada hasta resolverlo en Ajustes",
+                    copia.display()
+                ),
+                (None, error) => eprintln!(
+                    "wrusp: config.json no se puede usar: {reason}. No hay copia ({}); el original no se toca y no se guardará nada hasta resolverlo en Ajustes",
+                    error.as_deref().unwrap_or("motivo desconocido")
                 ),
             }
-            AppConfig::default()
+            LoadOutcome {
+                cfg: AppConfig::default(),
+                problem: Some(ConfigProblem {
+                    reason,
+                    rescue,
+                    rescue_error,
+                }),
+                good_bytes: None,
+            }
         }
     }
+}
+
+/// Copia los bytes del fichero ilegible a `config.json.corrupto` y comprueba,
+/// releyéndola, que la copia es idéntica. El original **no se mueve**: antes
+/// se renombraba, y si el renombrado fallaba se seguía adelante igual.
+///
+/// Si ya hay una copia con ese mismo contenido —el arranque anterior, con el
+/// fichero todavía sin arreglar—, vale esa: no se deja una por arranque.
+fn rescue_copy(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| "ruta de configuración sin carpeta".to_string())?;
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Ok(entradas) = fs::read_dir(dir) {
+        for entrada in entradas.flatten() {
+            let nombre = entrada.file_name().to_string_lossy().into_owned();
+            if nombre.starts_with(&base)
+                && nombre.ends_with(".corrupto")
+                && fs::read(entrada.path()).is_ok_and(|previa| previa == bytes)
+            {
+                return Ok(entrada.path());
+            }
+        }
+    }
+
+    // `unique_path` reserva el nombre creando el fichero vacío en exclusiva.
+    // Aquí se abre **sin** crear: si la reserva no se pudo hacer, no hay
+    // fichero que abrir y el fallo sale ahora, en vez de escribir sobre algo
+    // que no es nuestro.
+    let copia = unique_path(path.with_extension("json.corrupto"));
+    let escribir = || -> io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&copia)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    if let Err(e) = escribir() {
+        let _ = fs::remove_file(&copia);
+        return Err(format!("no se pudo escribir la copia ({e})"));
+    }
+    match fs::read(&copia) {
+        Ok(releida) if releida == bytes => Ok(copia),
+        Ok(_) => {
+            let _ = fs::remove_file(&copia);
+            Err("la copia no coincide con el original".to_string())
+        }
+        Err(e) => Err(format!("no se pudo comprobar la copia ({e})")),
+    }
+}
+
+/// `config.json.bak`: la última configuración que Wrusp leyó o escribió bien.
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+/// Deja en `config.json.bak` estos bytes, que son una configuración válida.
+/// Por temporal y renombrado, como el fichero principal.
+fn refresh_backup(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let bak = backup_path(path);
+    if fs::read(&bak).is_ok_and(|previa| previa == bytes) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("json.bak.tmp");
+    let escribir = || -> io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, &bak)
+    };
+    escribir().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("no se pudo actualizar la copia de seguridad ({e})")
+    })
+}
+
+/// La copia de seguridad se escribe fuera del hilo que guarda: son otro
+/// `fsync`, y quien guarda suele ser el hilo de GTK (ADR-048). Si llegan
+/// varias seguidas, solo se escribe la última.
+fn backup_later(path: PathBuf, bytes: Vec<u8>) {
+    use std::sync::mpsc;
+    /// La copia que toca escribir: dónde y qué.
+    type Copia = (PathBuf, Vec<u8>);
+    static COLA: std::sync::OnceLock<Option<mpsc::Sender<Copia>>> = std::sync::OnceLock::new();
+    let cola = COLA.get_or_init(|| {
+        let (envio, recepcion) = mpsc::channel::<Copia>();
+        std::thread::Builder::new()
+            .name("wrusp-copia".into())
+            .spawn(move || {
+                while let Ok(mut pendiente) = recepcion.recv() {
+                    while let Ok(mas_nueva) = recepcion.try_recv() {
+                        pendiente = mas_nueva;
+                    }
+                    if let Err(err) = refresh_backup(&pendiente.0, &pendiente.1) {
+                        eprintln!("wrusp: {err}");
+                    }
+                }
+            })
+            .ok()
+            .map(|_| envio)
+    });
+    if let Some(cola) = cola {
+        let _ = cola.send((path, bytes));
+    }
+}
+
+/// Lee `config.json.bak`.
+fn read_backup(path: &Path) -> Result<AppConfig, String> {
+    let bak = backup_path(path);
+    let bytes = fs::read(&bak).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "No hay copia de seguridad".to_string(),
+        _ => format!("No se pudo leer la copia de seguridad: {e}"),
+    })?;
+    let mut cfg: AppConfig = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("La copia de seguridad tampoco se puede leer: {e}"))?;
+    sanitize_accounts(&mut cfg.accounts);
+    Ok(cfg)
+}
+
+/// Carga la configuración al arrancar y dice si hubo un problema con ella.
+pub fn load(app: &AppHandle) -> (AppConfig, Option<ConfigProblem>) {
+    let Some(path) = config_path(app) else {
+        return (AppConfig::default(), None);
+    };
+    let mut cargada = load_config_file(&path);
+    sanitize_accounts(&mut cargada.cfg.accounts);
+    if let Some(bytes) = cargada.good_bytes {
+        backup_later(path, bytes);
+    }
+    (cargada.cfg, cargada.problem)
+}
+
+/// Lo que la página de ajustes necesita saber de la salud de la configuración.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigHealthInfo {
+    pub ok: bool,
+    pub reason: String,
+    /// Dónde quedó la copia del fichero ilegible; vacío si no hay.
+    pub rescue: String,
+    pub rescue_error: String,
+    /// Qué hay en la copia de seguridad, en frases; vacío si no hay copia que
+    /// se pueda recuperar.
+    pub backup: Vec<String>,
+    /// Solo con copia comprobada del original se deja escribir encima.
+    pub can_overwrite: bool,
+}
+
+fn problem_of(app: &AppHandle) -> Option<ConfigProblem> {
+    app.try_state::<ConfigHealth>()
+        .and_then(|salud| salud.0.lock().unwrap().clone())
+}
+
+#[tauri::command]
+pub fn get_config_health(app: AppHandle) -> ConfigHealthInfo {
+    let Some(problema) = problem_of(&app) else {
+        return ConfigHealthInfo {
+            ok: true,
+            reason: String::new(),
+            rescue: String::new(),
+            rescue_error: String::new(),
+            backup: Vec::new(),
+            can_overwrite: true,
+        };
+    };
+    let backup = config_path(&app)
+        .and_then(|path| {
+            let cfg = read_backup(&path).ok()?;
+            let mut frases = Vec::new();
+            if let Some(fecha) = fs::metadata(backup_path(&path))
+                .and_then(|m| m.modified())
+                .ok()
+                .map(crate::logs::fecha_local)
+            {
+                frases.push(format!("Guardada el {fecha}"));
+            }
+            frases.extend(crate::prefs::summarize(&cfg));
+            Some(frases)
+        })
+        .unwrap_or_default();
+    ConfigHealthInfo {
+        ok: false,
+        reason: problema.reason,
+        can_overwrite: problema.rescue.is_some(),
+        rescue: problema
+            .rescue
+            .map(|r| r.display().to_string())
+            .unwrap_or_default(),
+        rescue_error: problema.rescue_error.unwrap_or_default(),
+        backup,
+    }
+}
+
+/// Deja `cfg` como configuración vigente, en memoria y en lo que se ve.
+fn adopt(app: &AppHandle, mut cfg: AppConfig) {
+    sanitize_accounts(&mut cfg.accounts);
+    *app.state::<ConfigState>().0.lock().unwrap() = cfg;
+    if let Some(salud) = app.try_state::<ConfigHealth>() {
+        *salud.0.lock().unwrap() = None;
+    }
+    crate::shell::config_replaced(app);
+}
+
+/// «Reintentar»: vuelve a leer `config.json`, por si ya se ha arreglado desde
+/// fuera (permisos, una edición a mano).
+#[tauri::command]
+pub fn retry_config_load(app: AppHandle) -> Result<(), String> {
+    if problem_of(&app).is_none() {
+        return Ok(());
+    }
+    let path =
+        config_path(&app).ok_or_else(|| "No se pudo resolver la carpeta de datos".to_string())?;
+    match read_config_file(&path) {
+        Loaded::Fresh => {
+            adopt(&app, AppConfig::default());
+            Ok(())
+        }
+        Loaded::Read(cfg, bytes) => {
+            backup_later(path, bytes);
+            adopt(&app, *cfg);
+            Ok(())
+        }
+        Loaded::Unreadable { reason, .. } => Err(format!("Sigue sin poder usarse: {reason}")),
+    }
+}
+
+/// Lo que hace falta para escribir encima de un `config.json` ilegible: que
+/// sus bytes estén a salvo en una copia comprobada.
+fn overwrite_allowed(app: &AppHandle) -> Result<PathBuf, String> {
+    let path =
+        config_path(app).ok_or_else(|| "No se pudo resolver la carpeta de datos".to_string())?;
+    match problem_of(app) {
+        None => Ok(path),
+        Some(problema) if problema.rescue.is_some() => Ok(path),
+        Some(problema) => Err(format!(
+            "No hay copia del fichero original ({}): no se escribe encima. Corrige el acceso y pulsa «Reintentar»",
+            problema.rescue_error.unwrap_or_default()
+        )),
+    }
+}
+
+/// «Recuperar copia»: vuelve a la última configuración que se leyó o se
+/// guardó bien.
+#[tauri::command]
+pub fn restore_config_backup(app: AppHandle) -> Result<(), String> {
+    let path = overwrite_allowed(&app)?;
+    let cfg = read_backup(&path)?;
+    write_config_atomic(&path, &cfg)?;
+    eprintln!("wrusp: configuración recuperada de la copia de seguridad");
+    adopt(&app, cfg);
+    Ok(())
+}
+
+/// «Empezar de cero»: configuración nueva, con el fichero ilegible a salvo.
+#[tauri::command]
+pub fn start_fresh_config(app: AppHandle) -> Result<(), String> {
+    let path = overwrite_allowed(&app)?;
+    let cfg = AppConfig::default();
+    write_config_atomic(&path, &cfg)?;
+    eprintln!("wrusp: configuración nueva; la anterior queda en su copia");
+    adopt(&app, cfg);
+    Ok(())
 }
 
 /// Descarta cuentas cuyo id no sea un UUID canónico o repita uno anterior.
@@ -1331,10 +1971,12 @@ pub fn valid_account_id(id: &str) -> bool {
 /// Ruta del perfil de una cuenta, validando el id y que el resultado quede
 /// confinado como hijo directo de la raíz de perfiles.
 pub fn profile_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
-    confined_profile_path(&profiles_dir(app), id)
+    profile_path_in(&profiles_dir(app), id)
 }
 
-fn confined_profile_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+/// Lo mismo, sobre una raíz dada: para lo que corre sin la aplicación delante
+/// (la limpieza de perfiles pendientes y sus pruebas).
+pub fn profile_path_in(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_account_id(id) {
         return Err(format!("Identificador de cuenta no válido: {id:?}"));
     }
@@ -1350,13 +1992,15 @@ fn confined_profile_path(root: &Path, id: &str) -> Result<PathBuf, String> {
 pub fn save(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
     let path =
         config_path(app).ok_or_else(|| "No se pudo resolver la carpeta de datos".to_string())?;
-    write_config_atomic(&path, cfg)
+    let bytes = write_config_atomic(&path, cfg)?;
+    backup_later(path, bytes);
+    Ok(())
 }
 
 /// Escribe la configuración a un temporal del mismo directorio, lo sincroniza
 /// y lo renombra sobre el definitivo. Un cierre a mitad de escritura deja el
-/// `config.json` anterior intacto, nunca uno truncado.
-fn write_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+/// `config.json` anterior intacto, nunca uno truncado. Devuelve lo escrito.
+fn write_config_atomic(path: &Path, cfg: &AppConfig) -> Result<Vec<u8>, String> {
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("No se pudo serializar la configuración: {e}"))?;
     let dir = path
@@ -1376,12 +2020,26 @@ fn write_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("No se pudo guardar la configuración: {e}")
-    })
+    })?;
+    Ok(json.into_bytes())
+}
+
+/// Lo que se le dice a quien intenta guardar con la configuración sin
+/// resolver.
+pub const BLOCKED: &str =
+    "La configuración guardada no se pudo leer y no se escribirá nada encima hasta resolverlo en Ajustes";
+
+/// ¿Está el guardado bloqueado por un `config.json` ilegible?
+pub fn writes_blocked(app: &AppHandle) -> bool {
+    problem_of(app).is_some()
 }
 
 /// Aplica una mutación a la configuración y la persiste. Si la mutación o la
 /// escritura fallan, la configuración en memoria vuelve a como estaba: lo que
 /// la UI da por hecho y lo que hay en disco no se separan.
+///
+/// Con la configuración del disco sin resolver (`ConfigHealth`), no se muta
+/// ni se escribe nada: se devuelve `BLOCKED`.
 ///
 /// El `fsync` se hace **sin** el cerrojo de `ConfigState`: el hilo de GTK lo
 /// coge con cada cambio de no leídos para pintar la barra, y con el disco
@@ -1395,6 +2053,9 @@ pub fn mutate<R>(
 ) -> Result<R, String> {
     static ESCRITURA: Mutex<()> = Mutex::new(());
     let _en_fila = ESCRITURA.lock().unwrap_or_else(|e| e.into_inner());
+    if writes_blocked(app) {
+        return Err(BLOCKED.to_string());
+    }
     let state = app.state::<ConfigState>();
     let (out, backup, nueva) = {
         let mut cfg = state.0.lock().unwrap();
@@ -1461,11 +2122,10 @@ mod tests {
     #[test]
     fn serializar_y_deserializar_cuenta_completa() {
         let cuenta = Account {
-            id: "abc".into(),
-            name: "Trabajo".into(),
             zoom: 1.2,
             color: Some("#3b82f6".into()),
             muted: true,
+            ..Account::new("abc", "Trabajo")
         };
         let raw = serde_json::to_string(&cuenta).unwrap();
         let vuelta: Account = serde_json::from_str(&raw).unwrap();
@@ -1540,13 +2200,7 @@ mod tests {
 
     #[test]
     fn el_saneado_descarta_ids_invalidos_y_duplicados() {
-        let cuenta = |id: &str, name: &str| Account {
-            id: id.into(),
-            name: name.into(),
-            zoom: 1.0,
-            color: None,
-            muted: false,
-        };
+        let cuenta = |id: &str, name: &str| Account::new(id, name);
         let valida = "3f0a2b9c-1234-4abc-8def-0123456789ab";
         let mut accounts = vec![
             cuenta(valida, "buena"),
@@ -1565,14 +2219,14 @@ mod tests {
         let root = carpeta_de_prueba("perfiles");
         let id = "3f0a2b9c-1234-4abc-8def-0123456789ab";
 
-        let ruta = confined_profile_path(&root, id).expect("UUID válido");
+        let ruta = profile_path_in(&root, id).expect("UUID válido");
         assert_eq!(ruta, root.join(id));
         assert_eq!(ruta.parent(), Some(root.as_path()));
 
-        assert!(confined_profile_path(&root, "../fuera").is_err());
-        assert!(confined_profile_path(&root, "/etc/passwd").is_err());
-        assert!(confined_profile_path(&root, "").is_err());
-        assert!(confined_profile_path(&root, "no-un-uuid").is_err());
+        assert!(profile_path_in(&root, "../fuera").is_err());
+        assert!(profile_path_in(&root, "/etc/passwd").is_err());
+        assert!(profile_path_in(&root, "").is_err());
+        assert!(profile_path_in(&root, "no-un-uuid").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1592,26 +2246,360 @@ mod tests {
         );
 
         let releida = load_config_file(&path);
-        assert_eq!(releida.download_dir, "/tmp/descargas");
+        assert!(releida.problem.is_none());
+        assert_eq!(releida.cfg.download_dir, "/tmp/descargas");
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn json_corrupto_se_aparta_en_vez_de_perderse() {
-        let dir = carpeta_de_prueba("corrupto");
-        let path = dir.join("config.json");
-        fs::write(&path, "{\"accounts\": [").unwrap(); // truncado
+    // ── A01: la configuración que no se puede leer no se pierde ──────────
 
-        let cfg = load_config_file(&path);
-        assert!(cfg.accounts.is_empty(), "arranca con defaults");
-        assert!(!path.exists(), "el corrupto ya no está en su sitio");
-        let rescate = dir.join("config.json.corrupto");
-        assert_eq!(
-            fs::read_to_string(&rescate).unwrap(),
-            "{\"accounts\": [",
-            "…porque se apartó entero para poder recuperarlo"
+    /// Lo que no es «el fichero no existe» no es una primera ejecución.
+    #[test]
+    fn solo_un_fichero_ausente_o_vacio_es_una_instalacion_nueva() {
+        let dir = carpeta_de_prueba("a01-ausente");
+        let path = dir.join("config.json");
+
+        let nueva = load_config_file(&path);
+        assert!(nueva.problem.is_none(), "sin fichero no hay problema");
+        assert!(nueva.cfg.accounts.is_empty());
+
+        fs::write(&path, " \n").unwrap();
+        assert!(
+            load_config_file(&path).problem.is_none(),
+            "vacío es lo mismo que ausente"
+        );
+        assert!(
+            !dir.join("config.json.corrupto").exists(),
+            "y no hay nada que rescatar"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Un byte que no es UTF-8 y un JSON cortado: los dos casos que antes
+    /// acababan en una configuración vacía escrita encima.
+    #[test]
+    fn un_fichero_ilegible_se_queda_en_su_sitio_con_copia_comprobada() {
+        let casos: [(&str, &[u8]); 2] = [
+            ("utf8", b"{\"accounts\": [], \"icon\": \"\xff\xfe\"}"),
+            ("truncado", b"{\"accounts\": ["),
+        ];
+        for (nombre, bytes) in casos {
+            let dir = carpeta_de_prueba(&format!("a01-{nombre}"));
+            let path = dir.join("config.json");
+            fs::write(&path, bytes).unwrap();
+
+            let cargada = load_config_file(&path);
+            let problema = cargada.problem.expect("hay un problema que resolver");
+            assert!(cargada.cfg.accounts.is_empty(), "se arranca con defaults");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                bytes,
+                "{nombre}: el original no se toca"
+            );
+            let copia = problema.rescue.expect("y hay copia");
+            assert_eq!(copia, dir.join("config.json.corrupto"));
+            assert_eq!(fs::read(&copia).unwrap(), bytes, "{nombre}: idéntica");
+
+            // El arranque siguiente, con el fichero igual de roto, no deja
+            // otra copia: vale la que hay.
+            let otra_vez = load_config_file(&path).problem.unwrap();
+            assert_eq!(otra_vez.rescue, Some(copia));
+            let copias = fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupto"))
+                .count();
+            assert_eq!(copias, 1, "{nombre}: una sola copia");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Sin permiso de lectura no hay bytes que copiar: el original se queda
+    /// donde está y nada dice que se pueda escribir encima.
+    #[cfg(unix)]
+    #[test]
+    fn una_lectura_denegada_no_es_una_instalacion_nueva() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = carpeta_de_prueba("a01-denegada");
+        let path = dir.join("config.json");
+        fs::write(&path, b"{\"accounts\": []}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Con privilegios de administrador el permiso no impide leer: la
+        // prueba no tendría nada que comprobar.
+        if fs::read(&path).is_ok() {
+            let _ = fs::remove_dir_all(dir);
+            return;
+        }
+
+        let cargada = load_config_file(&path);
+        let problema = cargada.problem.expect("lectura denegada es un problema");
+        assert!(problema.rescue.is_none(), "sin bytes no hay copia");
+        assert!(problema.rescue_error.is_some());
+        assert!(path.exists(), "el original sigue en su sitio");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            load_config_file(&path).problem.is_none(),
+            "arreglado el permiso, «Reintentar» lo lee"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Lo que antes era «fallo al renombrar»: si la copia no se puede hacer,
+    /// se dice, y el original sigue intacto.
+    #[cfg(unix)]
+    #[test]
+    fn si_la_copia_no_se_puede_hacer_el_original_sigue_intacto() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = carpeta_de_prueba("a01-sin-copia");
+        let path = dir.join("config.json");
+        let bytes = b"{\"accounts\": [";
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.join("sonda"), b"").is_ok() {
+            // Administrador: la carpeta sigue siendo escribible.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = fs::remove_dir_all(dir);
+            return;
+        }
+
+        let problema = load_config_file(&path).problem.expect("problema");
+        assert!(problema.rescue.is_none(), "no se pudo copiar");
+        assert!(problema.rescue_error.is_some(), "y se dice por qué");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "el original, intacto");
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// «Recuperar copia»: lo último que se leyó o guardó bien.
+    #[test]
+    fn la_copia_de_seguridad_devuelve_la_ultima_configuracion_buena() {
+        let dir = carpeta_de_prueba("a01-copia");
+        let path = dir.join("config.json");
+        let id = "3f0a2b9c-1234-4abc-8def-0123456789ab";
+        let buena = AppConfig {
+            accounts: vec![Account::new(id, "Personal")],
+            ..Default::default()
+        };
+        let bytes = write_config_atomic(&path, &buena).expect("guardar");
+        refresh_backup(&path, &bytes).expect("copia");
+        assert_eq!(fs::read(dir.join("config.json.bak")).unwrap(), bytes);
+
+        // El fichero se estropea entre una ejecución y la siguiente.
+        fs::write(&path, b"\xff\xfe basura").unwrap();
+        assert!(load_config_file(&path).problem.is_some());
+        let recuperada = read_backup(&path).expect("la copia se lee");
+        assert_eq!(recuperada.accounts.len(), 1);
+        assert_eq!(recuperada.accounts[0].name, "Personal");
+
+        // Sin copia, se dice que no la hay.
+        fs::remove_file(dir.join("config.json.bak")).unwrap();
+        assert!(read_backup(&path).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ── A02: validar una carpeta no borra nada de lo que hay en ella ─────
+
+    #[test]
+    fn validar_una_carpeta_no_toca_los_ficheros_que_ya_tiene() {
+        let dir = carpeta_de_prueba("a02");
+        // El nombre que usaba la sonda hasta la 0.4.26, con contenido propio.
+        let previo = dir.join(".wrusp-write-test");
+        fs::write(&previo, b"esto es del usuario").unwrap();
+        let ruta = dir.display().to_string();
+
+        // Dos a la vez, como al perder el foco dos campos seguidos.
+        let hilos: Vec<_> = (0..2)
+            .map(|_| {
+                let ruta = ruta.clone();
+                std::thread::spawn(move || validate_dir(&ruta))
+            })
+            .collect();
+        for hilo in hilos {
+            assert_eq!(hilo.join().unwrap(), Ok(()));
+        }
+
+        assert_eq!(
+            fs::read(&previo).unwrap(),
+            b"esto es del usuario",
+            "el fichero previo conserva su contenido"
+        );
+        let nombres: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(nombres, [".wrusp-write-test"], "no quedan sondas");
+
+        assert!(validate_dir("relativa/ruta").is_err());
+        assert_eq!(validate_dir(""), Ok(()), "vacío = la del sistema");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ── A14: el diagnóstico y la limpieza dicen lo que ha pasado ─────────
+
+    #[test]
+    fn un_decodificador_sin_comprobar_no_es_uno_que_falta() {
+        let sin_gst = |_: &str| Presence::Unchecked;
+        assert_eq!(
+            find_decoder(&AAC_DECODERS, &sin_gst),
+            (Presence::Unchecked, String::new()),
+            "sin gst-inspect no se sabe nada"
+        );
+        let sin_aac = |_: &str| Presence::Missing;
+        assert_eq!(
+            find_decoder(&AAC_DECODERS, &sin_aac),
+            (Presence::Missing, String::new())
+        );
+        let solo_openh264 = |elemento: &str| match elemento {
+            "openh264dec" => Presence::Ok,
+            _ => Presence::Missing,
+        };
+        let (estado, nombre) = find_decoder(&H264_DECODERS, &solo_openh264);
+        assert_eq!(estado, Presence::Ok);
+        assert!(nombre.starts_with("openh264dec"));
+    }
+
+    #[test]
+    fn limpiar_la_cache_de_gstreamer_cuenta_lo_que_borra_y_dice_lo_que_no() {
+        let dir = carpeta_de_prueba("a14-cache");
+        let cache = dir.join("gstreamer-1.0");
+
+        assert_eq!(clear_registry_cache(&cache), Ok(0), "sin carpeta, nada");
+
+        // Una ruta que es un fichero no es una caché borrada con éxito.
+        fs::write(&cache, b"no soy una carpeta").unwrap();
+        assert!(clear_registry_cache(&cache).is_err());
+        assert!(cache.is_file(), "y no se toca");
+        fs::remove_file(&cache).unwrap();
+
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("registry.x86_64.bin"), b"a").unwrap();
+        fs::write(cache.join("registry.i686.bin"), b"b").unwrap();
+        fs::write(cache.join("otra-cosa.txt"), b"c").unwrap();
+        assert_eq!(clear_registry_cache(&cache), Ok(2));
+        assert!(cache.join("otra-cosa.txt").exists(), "solo los registry.*");
+
+        // Borrado parcial: uno de los dos no se deja borrar.
+        fs::write(cache.join("registry.x86_64.bin"), b"a").unwrap();
+        fs::create_dir_all(cache.join("registry.atascado")).unwrap();
+        let error = clear_registry_cache(&cache).expect_err("uno no se pudo");
+        assert!(error.contains("1 de 2"), "{error}");
+        assert!(error.contains("registry.atascado"), "{error}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ── A16: autoarranque y selector de carpetas ─────────────────────────
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn el_autoarranque_dice_si_no_se_pudo_poner() {
+        let dir = carpeta_de_prueba("a16-autostart");
+        let ruta = dir.join("autostart").join("wrusp.desktop");
+
+        write_autostart(&ruta, true, "\"/usr/bin/wrusp\" --hidden").expect("se escribe");
+        let contenido = fs::read_to_string(&ruta).unwrap();
+        assert!(contenido.contains("Exec=\"/usr/bin/wrusp\" --hidden\n"));
+        write_autostart(&ruta, false, "").expect("se quita");
+        assert!(!ruta.exists());
+        write_autostart(&ruta, false, "").expect("quitar lo que no está no es un fallo");
+
+        // La ruta ocupada por una carpeta: antes no se creaba nada y nadie
+        // se enteraba.
+        fs::create_dir_all(&ruta).unwrap();
+        assert!(write_autostart(&ruta, true, "wrusp --hidden").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn el_autoarranque_lanza_lo_que_seguira_existiendo() {
+        let exe = Path::new("/tmp/.mount_WruspAbCd/usr/bin/wrusp");
+        assert_eq!(
+            autostart_exec(None, None, Some(exe)),
+            "\"/tmp/.mount_WruspAbCd/usr/bin/wrusp\" --hidden"
+        );
+        assert_eq!(
+            autostart_exec(Some("/home/ana/Apps/Wrusp 1.AppImage"), None, Some(exe)),
+            "\"/home/ana/Apps/Wrusp 1.AppImage\" --hidden",
+            "en un AppImage, el fichero y no su montaje temporal"
+        );
+        assert_eq!(
+            autostart_exec(None, Some("org.wrusp.Wrusp"), Some(exe)),
+            "flatpak run org.wrusp.Wrusp --hidden"
+        );
+        assert_eq!(autostart_exec(None, None, None), "wrusp --hidden");
+        assert_eq!(
+            autostart_exec(Some("/raro/con\"comilla"), None, None),
+            "\"/raro/con\\\"comilla\" --hidden"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelar_el_primer_selector_no_abre_el_segundo() {
+        use std::os::unix::process::ExitStatusExt;
+        let salida = |codigo: i32, texto: &str| std::process::Output {
+            status: std::process::ExitStatus::from_raw(codigo << 8),
+            stdout: texto.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        let candidatos = pickers(Pick::Folder);
+
+        // Los dos presentes y el usuario cancela el primero.
+        let mut lanzados = Vec::new();
+        let elegido = pick_with(&candidatos, &mut |programa, _| {
+            lanzados.push(programa.to_string());
+            Ok(salida(1, ""))
+        });
+        assert_eq!(elegido, Ok(None));
+        assert_eq!(lanzados, ["zenity"], "cancelar cierra la operación");
+
+        // Sin zenity se pasa a kdialog, que es para lo que está la cascada.
+        let mut lanzados = Vec::new();
+        let elegido = pick_with(&candidatos, &mut |programa, _| {
+            lanzados.push(programa.to_string());
+            if programa == "zenity" {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            } else {
+                Ok(salida(0, "/home/ana/Descargas\n"))
+            }
+        });
+        assert_eq!(elegido, Ok(Some("/home/ana/Descargas".to_string())));
+        assert_eq!(lanzados, ["zenity", "kdialog"]);
+
+        // Sin ninguno, se dice: no es lo mismo que cancelar.
+        let ninguno = pick_with(&candidatos, &mut |_, _| {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert!(ninguno.is_err());
+    }
+
+    // ── F02: nivel de detalle de los avisos ──────────────────────────────
+
+    #[test]
+    fn el_detalle_de_los_avisos_se_deduce_del_interruptor_antiguo() {
+        let vieja: AppConfig = serde_json::from_str(r#"{"notification_privacy": true}"#).unwrap();
+        assert_eq!(vieja.detail(), NotificationDetail::HideMessage);
+        let sin_nada: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(sin_nada.detail(), NotificationDetail::All);
+
+        let mut cfg = AppConfig::default();
+        cfg.set_detail(NotificationDetail::AppOnly);
+        let json = serde_json::to_string(&cfg).unwrap();
+        // Una versión anterior que lea este fichero solo entiende el
+        // interruptor: tiene que seguir ocultando.
+        assert!(json.contains("\"notification_privacy\":true"), "{json}");
+        assert!(
+            json.contains("\"notification_detail\":\"app-only\""),
+            "{json}"
+        );
+        let vuelta: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(vuelta.detail(), NotificationDetail::AppOnly);
+
+        cfg.set_detail(NotificationDetail::All);
+        assert!(!cfg.notification_privacy);
     }
 
     /// El paquete que se ofrece al actualizar sale de `/etc/os-release`, y
@@ -1752,11 +2740,12 @@ mod tests {
     /// tan importante como lo que lleva.
     #[test]
     fn el_informe_de_diagnostico_no_lleva_datos_personales() {
-        let diag = SystemDiagnostics {
+        let mut diag = SystemDiagnostics {
             webkit_version: "WebKitGTK 2.52.5".into(),
-            has_h264_decoder: true,
+            h264: Presence::Ok,
             h264_decoder_name: "avdec_h264 (FFmpeg / libavcodec)".into(),
-            has_aac_decoder: true,
+            aac: Presence::Ok,
+            aac_decoder_name: "avdec_aac (FFmpeg / libavcodec)".into(),
             gstreamer_cache_size: 1024 * 1024,
             profiles_size: 300 * 1024 * 1024,
             log_size: 5 * 1024 * 1024,
@@ -1786,6 +2775,21 @@ mod tests {
             assert!(informe.contains(esperado), "debería informar de {esperado}");
         }
         assert!(!informe.contains('@'), "nada que parezca un correo");
+
+        // Sin `gst-inspect-1.0` no se dice «no detectado», que es otra cosa.
+        diag.aac = Presence::Unchecked;
+        diag.aac_decoder_name.clear();
+        diag.h264 = Presence::Missing;
+        diag.h264_decoder_name.clear();
+        let informe = report_markdown(&diag, 2, "sin ventana", "Fedora Linux 44", &[], &[]);
+        assert!(
+            informe.contains("**Decodificador AAC:** no comprobado"),
+            "{informe}"
+        );
+        assert!(
+            informe.contains("**Decodificador H.264:** no detectado"),
+            "{informe}"
+        );
 
         // La carpeta personal lleva el nombre de quien usa el equipo.
         let con_home = anonymize_path(

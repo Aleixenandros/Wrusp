@@ -22,11 +22,21 @@
 //! no depende de la CSP —comprobado reproduciendo la política en el banco de
 //! pruebas— y de paso la página ya no puede *pedir* nada: solo recibe lo que
 //! el usuario acaba de soltar o pegar.
+//!
+//! Cada gesto es un **lote** con su número, y dentro de él cada fichero tiene
+//! un índice que no se reutiliza. Hasta la 0.4.26 solo había índice, y el de
+//! un fichero que fallaba a medias —una lectura rota, un `eval` que no
+//! llegaba— se le daba al siguiente: la página, que guardaba los trozos por
+//! índice, pegaba el principio del primero al segundo y WhatsApp recibía un
+//! adjunto con el nombre de uno y bytes de los dos (A03). Ahora lo que falla
+//! se descarta en la página, el índice no vuelve a usarse y, al cerrar cada
+//! fichero, la página comprueba que tiene exactamente los bytes que se leyeron.
 
-use crate::runtime::{AppHandle, Runtime};
+use crate::runtime::AppHandle;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use tauri::{webview::Webview, Manager};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::Manager;
 
 /// Bytes por `eval`; en base64 son algo más de 1 MB de script por viaje.
 const TROZO: usize = 768 * 1024;
@@ -40,6 +50,10 @@ const MB: u64 = 1024 * 1024;
 /// al elemento con el foco (la caja del chat abierto).
 const DONDE_TOCA: i64 = -1;
 
+/// Número del lote siguiente. Uno por gesto, para toda la ejecución: la
+/// página lo usa para no mezclar lo de un gesto con lo de otro.
+static LOTE: AtomicU64 = AtomicU64::new(1);
+
 /// Lo que se entrega a la vista: un fichero del disco o unos bytes en memoria.
 enum Entrada {
     Ruta(PathBuf),
@@ -47,6 +61,12 @@ enum Entrada {
         nombre: String,
         tipo: String,
         datos: Vec<u8>,
+    },
+    /// Un origen cualquiera, para probar lecturas que fallan a medias.
+    #[cfg(test)]
+    Lector {
+        nombre: String,
+        origen: Box<dyn Read>,
     },
 }
 
@@ -138,32 +158,70 @@ fn entregar(app: &AppHandle, etiqueta: &str, entradas: Vec<Entrada>, x: i64, y: 
         return;
     };
 
-    let mut entregados = 0;
-    for entrada in entradas {
-        let listo = match entrada {
-            Entrada::Ruta(ruta) => empujar_fichero(&vista, entregados, &ruta),
-            Entrada::Bytes {
-                nombre,
-                tipo,
-                datos,
-            } => empujar(&vista, entregados, &nombre, &tipo, &mut datos.as_slice()),
-        };
-        if listo {
-            entregados += 1;
-        }
-    }
+    let lote = LOTE.fetch_add(1, Ordering::Relaxed);
+    let mut eval = |script: String| vista.eval(script).is_ok();
+    let entregados = empujar_lote(&mut eval, lote, entradas);
     if entregados == 0 {
         eprintln!("wrusp: no se pudo preparar ningún fichero para la vista");
+        // Nada entero: la página tira lo que le haya llegado de este lote.
+        let _ = vista.eval(format!(
+            "window.__wruspDescartar && window.__wruspDescartar({lote})"
+        ));
         return;
     }
     eprintln!("wrusp: {entregados} fichero(s) empujados a la vista ({x}, {y})");
     let _ = vista.eval(format!(
-        "window.__wruspEntregar && window.__wruspEntregar({x}, {y})"
+        "window.__wruspEntregar && window.__wruspEntregar({x}, {y}, {lote})"
     ));
 }
 
+/// Empuja a la página las entradas de un lote y devuelve cuántas han llegado
+/// enteras. `eval` ejecuta un script en la vista y dice si se pudo mandar.
+///
+/// El índice de cada fichero es su posición en el lote, **falle o no**: el de
+/// uno que se queda a medias no pasa al siguiente, y lo que la página tuviera
+/// de él se le manda descartar.
+fn empujar_lote(eval: &mut dyn FnMut(String) -> bool, lote: u64, entradas: Vec<Entrada>) -> usize {
+    let mut entregados = 0;
+    for (indice, entrada) in entradas.into_iter().enumerate() {
+        let (nombre, listo) = match entrada {
+            Entrada::Ruta(ruta) => (
+                ruta.display().to_string(),
+                empujar_fichero(eval, lote, indice, &ruta),
+            ),
+            Entrada::Bytes {
+                nombre,
+                tipo,
+                datos,
+            } => {
+                let listo = empujar(eval, lote, indice, &nombre, &tipo, &mut datos.as_slice());
+                (nombre, listo)
+            }
+            #[cfg(test)]
+            Entrada::Lector { nombre, mut origen } => {
+                let listo = empujar(eval, lote, indice, &nombre, "text/plain", &mut *origen);
+                (nombre, listo)
+            }
+        };
+        if listo {
+            entregados += 1;
+        } else {
+            eprintln!("wrusp: «{nombre}» no se entrega: falló antes de llegar entero a la vista");
+            let _ = eval(format!(
+                "window.__wruspDescartar && window.__wruspDescartar({lote}, {indice})"
+            ));
+        }
+    }
+    entregados
+}
+
 /// Lee un fichero del disco y lo empuja a la vista.
-fn empujar_fichero(vista: &Webview<Runtime>, indice: usize, ruta: &Path) -> bool {
+fn empujar_fichero(
+    eval: &mut dyn FnMut(String) -> bool,
+    lote: u64,
+    indice: usize,
+    ruta: &Path,
+) -> bool {
     let tamano = std::fs::metadata(ruta).map(|m| m.len()).unwrap_or_default();
     if tamano > MAX_FICHERO {
         eprintln!(
@@ -186,7 +244,8 @@ fn empujar_fichero(vista: &Webview<Runtime>, indice: usize, ruta: &Path) -> bool
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "fichero".to_string());
     empujar(
-        vista,
+        eval,
+        lote,
         indice,
         &nombre,
         &mime_por_extension(ruta),
@@ -194,43 +253,43 @@ fn empujar_fichero(vista: &Webview<Runtime>, indice: usize, ruta: &Path) -> bool
     )
 }
 
-/// Manda el contenido en trozos de base64 y cierra el fichero en la página.
+/// Manda el contenido en trozos de base64 y cierra el fichero en la página,
+/// diciéndole cuántos bytes tiene que haber recibido.
 fn empujar(
-    vista: &Webview<Runtime>,
+    eval: &mut dyn FnMut(String) -> bool,
+    lote: u64,
     indice: usize,
     nombre: &str,
     tipo: &str,
     origen: &mut dyn Read,
 ) -> bool {
     let mut buffer = vec![0u8; TROZO];
+    let mut total: u64 = 0;
     loop {
         let leidos = match origen.read(&mut buffer) {
             Ok(0) => break,
             Ok(leidos) => leidos,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 eprintln!("wrusp: no se pudo leer «{nombre}» ({err})");
                 return false;
             }
         };
+        total += leidos as u64;
         // El base64 solo tiene caracteres seguros dentro de una cadena de JS.
         let trozo = base64(&buffer[..leidos]);
-        if vista
-            .eval(format!(
-                "window.__wruspTrozo && window.__wruspTrozo({indice}, \"{trozo}\")"
-            ))
-            .is_err()
-        {
+        if !eval(format!(
+            "window.__wruspTrozo && window.__wruspTrozo({lote}, {indice}, \"{trozo}\")"
+        )) {
             return false;
         }
     }
     let nombre = serde_json::to_string(nombre).unwrap_or_else(|_| "\"fichero\"".to_string());
     let tipo =
         serde_json::to_string(tipo).unwrap_or_else(|_| "\"application/octet-stream\"".into());
-    vista
-        .eval(format!(
-            "window.__wruspFichero && window.__wruspFichero({indice}, {nombre}, {tipo})"
-        ))
-        .is_ok()
+    eval(format!(
+        "window.__wruspFichero && window.__wruspFichero({lote}, {indice}, {nombre}, {tipo}, {total})"
+    ))
 }
 
 /// Base64 estándar (RFC 4648). A mano: son seis líneas y ahorra una
@@ -306,30 +365,56 @@ fn mime_por_extension(ruta: &Path) -> String {
 /// Rust, se los entrega a WhatsApp como un soltado, y avisa cuando lo pegado
 /// no le ha llegado a la página.
 pub const SCRIPT: &str = r#"(function () {
-  const partes = new Map();   // índice de fichero → trozos recibidos
-  const listos = [];
-
-  // Rust empuja los bytes en base64. La página no puede pedirlos (la CSP de
-  // WhatsApp no admite `wrusp://` en connect-src), pero sí recibirlos: lo que
-  // llega por `eval` no lo gobierna la CSP.
-  window.__wruspTrozo = function (i, b64) {
-    const bruto = atob(b64);
-    const bytes = new Uint8Array(bruto.length);
-    for (let k = 0; k < bruto.length; k++) bytes[k] = bruto.charCodeAt(k);
-    const trozos = partes.get(i) || [];
-    trozos.push(bytes);
-    partes.set(i, trozos);
-  };
-
-  window.__wruspFichero = function (i, nombre, tipo) {
-    listos.push(new File(partes.get(i) || [], nombre, { type: tipo }));
-    partes.delete(i);
-  };
+  // Cada gesto (un soltado, un pegado) es un lote, y cada fichero suyo tiene
+  // un índice que no se repite. Lo que llega se guarda por «lote:índice».
+  const partes = new Map();   // «lote:índice» → { trozos, bytes } a medio recibir
+  const listos = new Map();   // lote → ficheros completos, a la espera de entregarse
+  const clave = (lote, i) => lote + ':' + i;
+  const loteDe = (k) => Number(k.slice(0, k.indexOf(':')));
 
   // Sin esto no hay forma de saber por qué falla una entrega: la página es la
   // única que ve si WhatsApp la acepta.
   const anotar = (texto) => {
     if (window.__wruspOrden) window.__wruspOrden('log/?m=' + encodeURIComponent(texto));
+  };
+
+  // Rust empuja los bytes en base64. La página no puede pedirlos (la CSP de
+  // WhatsApp no admite `wrusp://` en connect-src), pero sí recibirlos: lo que
+  // llega por `eval` no lo gobierna la CSP.
+  window.__wruspTrozo = function (lote, i, b64) {
+    const bruto = atob(b64);
+    const bytes = new Uint8Array(bruto.length);
+    for (let k = 0; k < bruto.length; k++) bytes[k] = bruto.charCodeAt(k);
+    const parte = partes.get(clave(lote, i)) || { trozos: [], bytes: 0 };
+    parte.trozos.push(bytes);
+    parte.bytes += bytes.length;
+    partes.set(clave(lote, i), parte);
+  };
+
+  // Rust no pudo terminar un fichero (o, sin índice, el lote entero): lo que
+  // hubiera llegado de él se tira.
+  window.__wruspDescartar = function (lote, i) {
+    if (i !== undefined) {
+      partes.delete(clave(lote, i));
+      return;
+    }
+    for (const k of [...partes.keys()]) if (loteDe(k) === lote) partes.delete(k);
+    listos.delete(lote);
+  };
+
+  // Cierra un fichero. `total` son los bytes que Rust leyó: si la página no
+  // tiene exactamente esos, le falta un trozo o le sobra uno de otro, y un
+  // adjunto incompleto o mezclado no se entrega.
+  window.__wruspFichero = function (lote, i, nombre, tipo, total) {
+    const parte = partes.get(clave(lote, i)) || { trozos: [], bytes: 0 };
+    partes.delete(clave(lote, i));
+    if (parte.bytes !== total) {
+      anotar('«' + nombre + '» llegó con ' + parte.bytes + ' bytes de ' + total + ': descartado');
+      return;
+    }
+    const lista = listos.get(lote) || [];
+    lista.push(new File(parte.trozos, nombre, { type: tipo }));
+    listos.set(lote, lista);
   };
   const esperar = (ms) => new Promise((listo) => setTimeout(listo, ms));
 
@@ -459,8 +544,19 @@ pub const SCRIPT: &str = r#"(function () {
   let entregando = false;
 
   // `x` negativa = viene del portapapeles y no hay punto donde soltarlo.
-  window.__wruspEntregar = async function (x, y) {
-    const ficheros = listos.splice(0, listos.length);
+  // Entrega **solo** lo de su lote. Lo que quede a medias de él o de lotes
+  // anteriores ya no se va a completar —Rust los manda en orden—: fuera.
+  window.__wruspEntregar = async function (x, y, lote) {
+    const ficheros = listos.get(lote) || [];
+    listos.delete(lote);
+    let restos = 0;
+    for (const k of [...partes.keys()]) {
+      if (loteDe(k) <= lote) { partes.delete(k); restos++; }
+    }
+    for (const viejo of [...listos.keys()]) {
+      if (viejo < lote) { listos.delete(viejo); restos++; }
+    }
+    if (restos) anotar('se descartan ' + restos + ' resto(s) de entregas que no terminaron');
     if (!ficheros.length) return;
     const nombres = ficheros.map((f) => f.name).join(', ');
     if (entregando) {
@@ -543,7 +639,104 @@ pub const SCRIPT: &str = r#"(function () {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use super::{base64, empujar_lote, Entrada};
+    use std::io::Read;
+
+    /// Da «AAA» y, a la segunda lectura, falla: un fichero que se rompe a
+    /// medias, con su primer trozo ya en la página.
+    struct SeRompe(bool);
+    impl Read for SeRompe {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::Error::other("disco desconectado"));
+            }
+            buffer[..3].copy_from_slice(b"AAA");
+            Ok(3)
+        }
+    }
+
+    fn bytes(nombre: &str, datos: &[u8]) -> Entrada {
+        Entrada::Bytes {
+            nombre: nombre.into(),
+            tipo: "text/plain".into(),
+            datos: datos.to_vec(),
+        }
+    }
+
+    #[test]
+    fn un_fichero_que_falla_a_medias_no_le_deja_su_indice_al_siguiente() {
+        let mut scripts = Vec::new();
+        let mut eval = |script: String| {
+            scripts.push(script);
+            true
+        };
+        let entregados = empujar_lote(
+            &mut eval,
+            7,
+            vec![
+                Entrada::Lector {
+                    nombre: "a.txt".into(),
+                    origen: Box::new(SeRompe(false)),
+                },
+                bytes("b.txt", b"BBB"),
+            ],
+        );
+        assert_eq!(entregados, 1, "solo B llega entero");
+        let llamadas: Vec<&str> = scripts
+            .iter()
+            .map(|s| s.split_once(" && ").unwrap().1)
+            .collect();
+        assert_eq!(
+            llamadas,
+            [
+                // A deja un trozo en la página, falla, y se manda descartar.
+                r#"window.__wruspTrozo(7, 0, "QUFB")"#,
+                "window.__wruspDescartar(7, 0)",
+                // B va con el índice 1: el 0 no se reutiliza.
+                r#"window.__wruspTrozo(7, 1, "QkJC")"#,
+                r#"window.__wruspFichero(7, 1, "b.txt", "text/plain", 3)"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn si_la_vista_no_recibe_un_trozo_el_fichero_no_se_cierra() {
+        // El `eval` falla en el segundo script que se manda: el trozo de A
+        // llegó, su cierre no. A no se da por entregado y B va por su índice.
+        let mut scripts = Vec::new();
+        let mut eval = |script: String| {
+            scripts.push(script);
+            scripts.len() != 2
+        };
+        let entregados = empujar_lote(
+            &mut eval,
+            3,
+            vec![bytes("a.txt", b"AAA"), bytes("b.txt", b"BBB")],
+        );
+        assert_eq!(entregados, 1);
+        assert!(scripts[2].ends_with("window.__wruspDescartar(3, 0)"));
+        assert!(scripts[3].contains("__wruspTrozo(3, 1, "));
+        assert!(scripts[4].ends_with(r#"window.__wruspFichero(3, 1, "b.txt", "text/plain", 3)"#));
+        // Un fichero que no existe tampoco le presta el índice a nadie.
+        let mut scripts = Vec::new();
+        let mut eval = |script: String| {
+            scripts.push(script);
+            true
+        };
+        let entregados = empujar_lote(
+            &mut eval,
+            4,
+            vec![
+                Entrada::Ruta("/no/existe/este/fichero".into()),
+                bytes("vacio.txt", b""),
+            ],
+        );
+        assert_eq!(entregados, 1);
+        assert!(scripts[0].ends_with("window.__wruspDescartar(4, 0)"));
+        assert!(
+            scripts[1].ends_with(r#"window.__wruspFichero(4, 1, "vacio.txt", "text/plain", 0)"#)
+        );
+    }
 
     #[test]
     fn base64_con_los_vectores_del_rfc() {

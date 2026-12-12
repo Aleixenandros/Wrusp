@@ -42,7 +42,7 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
           components: rustfmt
@@ -100,7 +100,7 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
           components: clippy
@@ -131,6 +131,93 @@ jobs:
         run: cargo clippy --all-targets --locked -- -W clippy::pedantic
         continue-on-error: true
 
+  # ── Bancos de página ──────────────────────────────────────────────
+  # Las regresiones de la página de ajustes, la barra, el tema, el soltado
+  # de ficheros, el aviso de la app nativa y el disfraz, cargadas en un
+  # WebKitGTK de verdad con pantalla virtual. Los bancos de vídeo se quedan
+  # fuera: necesitan códecs y una sesión gráfica conocidos.
+  bancos:
+    runs-on: ubuntu-latest
+    name: Bancos sin vídeo · Linux
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Leer el toolchain fijado
+        id: rust
+        shell: bash
+        run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          cache-targets: false
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            xvfb \
+            dbus
+
+      - name: Compilar los bancos
+        working-directory: src-tauri
+        run: |
+          cargo build --locked \
+            --example banco_ajustes --example banco_barra --example banco_tema \
+            --example banco_soltar --example banco_promo --example banco_disfraz
+
+      # Bus de sesión propio y sin aceleración: el runner no tiene GPU, y un
+      # WebKit que intenta componer por GL sin ella aborta el proceso.
+      - name: Bancos (pantalla virtual, bus aislado)
+        working-directory: src-tauri
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set -uo pipefail
+          BANCO_RUNTIME=$(mktemp -d)
+          trap 'rm -rf "$BANCO_RUNTIME"' EXIT
+          {
+            echo "### Bancos sin vídeo"
+            echo ""
+            webkit=$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0 2>/dev/null || echo desconocida)
+            echo "WebKitGTK $webkit"
+            echo ""
+            echo "| Banco | Resultado | Tiempo |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          fallos=0
+          for banco in banco_ajustes banco_barra banco_tema banco_soltar banco_promo banco_disfraz; do
+            echo "::group::$banco"
+            inicio=$(date +%s)
+            if XDG_RUNTIME_DIR="$BANCO_RUNTIME" dbus-run-session -- \
+                xvfb-run -a -s "-screen 0 1280x1024x24" \
+                timeout 600 "target/debug/examples/$banco"; then
+              resultado="bien"
+            else
+              resultado="**con fallos**"
+              fallos=$((fallos + 1))
+            fi
+            echo "::endgroup::"
+            echo "| $banco | $resultado | $(( $(date +%s) - inicio )) s |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "$fallos" -gt 0 ]; then
+            echo "::error::$fallos banco(s) con fallos"
+            exit 1
+          fi
+
   # ── Regresión de plataforma: solo cargo check ─────────────────────
   # Más ligero que el job Linux; detecta roturas específicas de SO antes
   # de publicar con build.yml. Windows y macOS no requieren dependencias
@@ -155,7 +242,7 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
 
@@ -186,14 +273,29 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
 
+      # Con su versión: «la última» no deja dicho qué se ejecutó de verdad
+      # en una compilación ya hecha.
       - name: Install cargo-deny + cargo-cyclonedx
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny,cargo-cyclonedx
+          tool: cargo-deny@0.22.3,cargo-cyclonedx@0.5.10
+
+      - name: Versiones usadas
+        run: |
+          {
+            echo "### Herramientas de esta ejecución"
+            echo ""
+            echo '```'
+            rustc --version
+            cargo --version
+            cargo deny --version
+            cargo cyclonedx --version
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Bloqueante: un aviso de seguridad no se fusiona sin decidirlo antes.
       - name: cargo-deny (avisos de seguridad)

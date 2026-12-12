@@ -18,34 +18,76 @@
       </div>
     </header>
 
+    <!-- Solo aparece si `config.json` no se pudo leer al arrancar. Mientras
+         esté, Wrusp no guarda nada: escribir encima borraría las cuentas. -->
+    <section class="banner" id="config-problem" role="alert" hidden>
+      <h2 class="banner-title">No se pudo leer la configuración</h2>
+      <p id="config-problem-reason"></p>
+      <p id="config-problem-rescue"></p>
+      <p>
+        Mientras este aviso siga aquí, Wrusp no guarda ningún cambio: escribir
+        ahora borraría tus cuentas y preferencias. Tus sesiones de WhatsApp
+        siguen en el disco.
+      </p>
+      <div class="banner-preview" id="config-backup" hidden>
+        <p><strong>La copia de seguridad contiene:</strong></p>
+        <ul id="config-backup-list"></ul>
+      </div>
+      <div class="banner-actions" id="config-problem-actions">
+        <button type="button" id="config-retry" class="primary">Reintentar la lectura</button>
+        <button type="button" id="config-restore">Recuperar la copia de seguridad</button>
+        <button type="button" id="config-fresh" class="danger">Empezar de cero…</button>
+      </div>
+      <div class="confirm" id="config-fresh-confirm" hidden>
+        <p>
+          ¿Empezar con una configuración vacía? Se pierden la lista de cuentas
+          y las preferencias. El fichero ilegible ya está copiado aparte.
+        </p>
+        <div class="confirm-actions">
+          <button type="button" id="config-fresh-yes" class="danger">Empezar de cero</button>
+          <button type="button" id="config-fresh-no">Cancelar</button>
+        </div>
+      </div>
+      <p class="status" id="config-problem-status" hidden></p>
+    </section>
+
     <div class="layout">
-      <!-- Menú de secciones. Cada botón enseña un panel y esconde el resto. -->
-      <nav class="nav" role="tablist" aria-label="Secciones de ajustes">
-        <button type="button" role="tab" data-panel="cuentas">
+      <!-- Menú de secciones. Cada pestaña enseña su panel y esconde el resto.
+           Con el teclado: flechas, Inicio y Fin. -->
+      <nav class="nav" role="tablist" aria-label="Secciones de ajustes" aria-orientation="vertical">
+        <button type="button" role="tab" id="tab-cuentas" aria-controls="panel-cuentas" data-panel="cuentas">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 19v-1.5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4V19"/><circle cx="9.5" cy="7.5" r="3.5"/><path d="M17 11.5a3 3 0 1 0-1.8-5.4M21 19v-1.2a3.6 3.6 0 0 0-2.7-3.4"/></svg>
           <span>Cuentas</span>
         </button>
-        <button type="button" role="tab" data-panel="apariencia">
+        <button type="button" role="tab" id="tab-apariencia" aria-controls="panel-apariencia" data-panel="apariencia">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg>
           <span>Apariencia</span>
         </button>
-        <button type="button" role="tab" data-panel="carpetas">
+        <button type="button" role="tab" id="tab-carpetas" aria-controls="panel-carpetas" data-panel="carpetas">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h9A1.5 1.5 0 0 1 21 10v7.5A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
           <span>Carpetas</span>
         </button>
-        <button type="button" role="tab" data-panel="comportamiento">
+        <button type="button" role="tab" id="tab-comportamiento" aria-controls="panel-comportamiento" data-panel="comportamiento">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg>
           <span>Comportamiento</span>
         </button>
-        <button type="button" role="tab" data-panel="atajos">
+        <button type="button" role="tab" id="tab-avisos" aria-controls="panel-avisos" data-panel="avisos">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9zM10 19a2 2 0 0 0 4 0"/></svg>
+          <span>Avisos</span>
+        </button>
+        <button type="button" role="tab" id="tab-atajos" aria-controls="panel-atajos" data-panel="atajos">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg>
           <span>Atajos</span>
         </button>
-        <button type="button" role="tab" data-panel="diagnostico">
+        <button type="button" role="tab" id="tab-copia" aria-controls="panel-copia" data-panel="copia">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10l4 4 4-4M5 18h14"/></svg>
+          <span>Copia</span>
+        </button>
+        <button type="button" role="tab" id="tab-diagnostico" aria-controls="panel-diagnostico" data-panel="diagnostico">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span>Diagnóstico</span>
         </button>
-        <button type="button" role="tab" data-panel="acerca">
+        <button type="button" role="tab" id="tab-acerca" aria-controls="panel-acerca" data-panel="acerca">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.01"/></svg>
           <span>Acerca de</span>
         </button>
@@ -53,53 +95,69 @@
 
       <div class="panels">
         <!-- ── Cuentas ─────────────────────────────────── -->
-        <section class="panel accounts" id="panel-cuentas" role="tabpanel">
+        <section class="panel accounts" id="panel-cuentas" role="tabpanel" aria-labelledby="tab-cuentas" tabindex="0">
           <h2>Cuentas</h2>
-          <ul id="account-list"></ul>
+          <ul id="account-list" aria-label="Cuentas"></ul>
+          <p id="accounts-loading" class="empty">Cargando las cuentas…</p>
           <p id="empty" class="empty" hidden>
             Todavía no hay cuentas. Añade la primera aquí abajo.
           </p>
+          <!-- No es lo mismo no tener cuentas que no haber podido leerlas. -->
+          <div id="accounts-error" class="status error" role="alert" hidden>
+            <span id="accounts-error-text"></span>
+            <button type="button" id="accounts-retry">Reintentar</button>
+          </div>
           <form id="add-form">
             <input
               id="add-name"
               type="text"
               placeholder="Nombre de la cuenta (p. ej. Personal)"
+              aria-label="Nombre de la cuenta nueva"
               autocomplete="off"
-              maxlength="40"
+              maxlength="60"
             />
-            <button type="submit" class="primary">Añadir cuenta</button>
+            <button type="submit" class="primary" id="add-submit">Añadir cuenta</button>
           </form>
+          <div id="add-status" class="status" hidden></div>
+          <div id="cleanup-status" class="status warn" hidden>
+            <span id="cleanup-text"></span>
+            <button type="button" id="cleanup-retry">Reintentar la limpieza</button>
+          </div>
           <p class="hint">
             Cada cuenta mantiene su propia sesión de WhatsApp Web, aislada del
-            resto. Puedes elegir un color distintivo o silenciar avisos por cuenta.
+            resto. Al iniciar se conecta la primera; en «Más opciones» puedes
+            elegir cuáles más se conectan solas, en segundo plano.
           </p>
         </section>
 
         <!-- ── Apariencia ──────────────────────────────── -->
-        <section class="panel appearance" id="panel-apariencia" role="tabpanel" hidden>
+        <section class="panel appearance" id="panel-apariencia" role="tabpanel" aria-labelledby="tab-apariencia" tabindex="0" hidden>
           <h2>Apariencia</h2>
           <div class="field">
-            <span class="field-label">Tema</span>
-            <div class="theme-switch" role="group" aria-label="Tema">
-              <button data-mode="system" title="Seguir al sistema">Auto</button>
-              <button data-mode="light" title="Modo claro">☀ Claro</button>
-              <button data-mode="dark" title="Modo oscuro">☾ Oscuro</button>
+            <span class="field-label" id="theme-label">Tema</span>
+            <div class="theme-switch" role="group" aria-labelledby="theme-label">
+              <button type="button" data-mode="system" title="Seguir al sistema">Auto</button>
+              <button type="button" data-mode="light" title="Modo claro">☀ Claro</button>
+              <button type="button" data-mode="dark" title="Modo oscuro">☾ Oscuro</button>
             </div>
           </div>
+          <div id="theme-status" class="status" hidden></div>
           <p class="hint">
             El tema se aplica a esta ventana y a las vistas de WhatsApp.
           </p>
 
           <div class="field field-icon">
             <span class="field-label">Icono de la aplicación</span>
-            <img id="icon-current" class="icon-current" alt="" />
+            <img id="icon-current" class="icon-current" src="appicons/whatsapp-logo-2449-orange.svg" alt="Icono actual" />
           </div>
           <input
             id="icon-search"
             type="text"
             placeholder="Buscar icono (p. ej. orange, business, ferris…)"
+            aria-label="Buscar icono"
             autocomplete="off"
           />
+          <div id="icon-status" class="status" hidden></div>
           <div id="icon-grid" class="icon-grid"></div>
           <p class="hint">
             Se usa en la bandeja del sistema y en la barra de tareas, con la
@@ -108,89 +166,175 @@
         </section>
 
         <!-- ── Carpetas ────────────────────────────────── -->
-        <section class="panel folders" id="panel-carpetas" role="tabpanel" hidden>
+        <section class="panel folders" id="panel-carpetas" role="tabpanel" aria-labelledby="tab-carpetas" tabindex="0" hidden>
           <h2>Carpetas</h2>
-          <label class="folder-row">
-            <span>Descargas</span>
-            <input id="download-dir" type="text" placeholder="" autocomplete="off" />
-            <button type="button" data-pick="download-dir">Elegir…</button>
-          </label>
-          <label class="folder-row">
-            <span>Temporales</span>
-            <input id="temp-dir" type="text" placeholder="" autocomplete="off" />
-            <button type="button" data-pick="temp-dir">Elegir…</button>
-          </label>
-          <label class="folder-row">
-            <span>Registros</span>
-            <input id="log-dir" type="text" placeholder="" autocomplete="off" />
-            <button type="button" data-pick="log-dir">Elegir…</button>
-            <button type="button" id="open-logs" title="Abrir la carpeta de registros">Abrir</button>
-          </label>
+          <div class="folder">
+            <div class="folder-row">
+              <label for="download-dir">Descargas</label>
+              <input id="download-dir" type="text" placeholder="" autocomplete="off" aria-describedby="download-dir-status" />
+              <button type="button" data-pick="download-dir">Elegir…</button>
+            </div>
+            <div id="download-dir-status" class="status" hidden></div>
+          </div>
+          <div class="folder">
+            <div class="folder-row">
+              <label for="temp-dir">Temporales</label>
+              <input id="temp-dir" type="text" placeholder="" autocomplete="off" aria-describedby="temp-dir-status" />
+              <button type="button" data-pick="temp-dir">Elegir…</button>
+            </div>
+            <div id="temp-dir-status" class="status" hidden></div>
+          </div>
+          <div class="folder">
+            <div class="folder-row">
+              <label for="log-dir">Registros</label>
+              <input id="log-dir" type="text" placeholder="" autocomplete="off" aria-describedby="log-dir-status" />
+              <button type="button" data-pick="log-dir">Elegir…</button>
+              <button type="button" id="open-logs" title="Abrir la carpeta de registros que se está usando ahora">Abrir</button>
+            </div>
+            <div id="log-dir-status" class="status" hidden></div>
+          </div>
           <p class="hint">
-            Déjalas vacías para usar las del sistema. Los cambios de temporales
-            y registros se aplican al reiniciar Wrusp.
+            Déjalas vacías para usar las del sistema. Las descargas cambian en
+            el acto; los temporales y los registros, al reiniciar Wrusp: hasta
+            entonces se sigue usando la carpeta que se indica bajo cada campo.
           </p>
-          <p id="folder-error" class="error" hidden></p>
+          <div id="folders-status" class="status" hidden></div>
         </section>
 
         <!-- ── Comportamiento ──────────────────────────── -->
-        <section class="panel behaviour" id="panel-comportamiento" role="tabpanel" hidden>
+        <section class="panel behaviour" id="panel-comportamiento" role="tabpanel" aria-labelledby="tab-comportamiento" tabindex="0" hidden>
           <h2>Comportamiento</h2>
+          <div id="toggles-status" class="status" hidden></div>
           <label class="toggle">
             <input data-toggle="closeToTray" type="checkbox" />
             <span>Al cerrar la ventana, seguir en la bandeja</span>
           </label>
-          <label class="toggle">
-            <input data-toggle="notifications" type="checkbox" />
-            <span>Avisar de mensajes nuevos con una notificación</span>
-          </label>
-          <label class="toggle">
-            <input data-toggle="notificationPrivacy" type="checkbox" />
-            <span>Ocultar contenido en notificaciones (modo privado)</span>
-          </label>
-          <label class="toggle">
+          <div class="status" data-toggle-status="closeToTray" hidden></div>
+          <label class="toggle" id="toggle-autostart">
             <input data-toggle="autostart" type="checkbox" />
             <span>Iniciar automáticamente al encender el equipo</span>
           </label>
+          <div class="status" data-toggle-status="autostart" hidden></div>
           <label class="toggle">
             <input data-toggle="spellCheck" type="checkbox" />
             <span>Corregir la ortografía al escribir</span>
           </label>
+          <div class="status" data-toggle-status="spellCheck" hidden></div>
           <p class="hint">
             El corrector usa los diccionarios del sistema en los idiomas de tu escritorio. Se aplica a las cuentas que abras después de cambiarlo.
           </p>
+        </section>
+
+        <!-- ── Avisos ──────────────────────────────────── -->
+        <section class="panel notices" id="panel-avisos" role="tabpanel" aria-labelledby="tab-avisos" tabindex="0" hidden>
+          <h2>Avisos</h2>
+          <label class="toggle">
+            <input data-toggle="notifications" type="checkbox" />
+            <span>Avisar de mensajes nuevos con una notificación</span>
+          </label>
+          <div class="status" data-toggle-status="notifications" hidden></div>
+
+          <fieldset class="choices" id="detail-choices">
+            <legend>Qué enseña cada aviso</legend>
+            <label class="choice">
+              <input type="radio" name="detail" value="all" />
+              <span><strong>Mostrar todo</strong><small>Quién escribe, a qué cuenta y el mensaje.</small></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="detail" value="hide-message" />
+              <span><strong>Ocultar el mensaje</strong><small>Quién escribe y a qué cuenta, con «Nuevo mensaje» en lugar del texto.</small></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="detail" value="app-only" />
+              <span><strong>Solo Wrusp</strong><small>«Wrusp · Nuevo mensaje», sin remitente ni cuenta.</small></span>
+            </label>
+          </fieldset>
+          <div id="detail-status" class="status" hidden></div>
+
+          <h3>Horarios de silencio</h3>
+          <p class="hint" id="quiet-now" aria-live="polite"></p>
+          <div id="quiet-rules"></div>
+          <div class="row-actions">
+            <button type="button" id="quiet-add">Añadir franja</button>
+            <button type="button" id="quiet-save" class="primary" disabled>Guardar los horarios</button>
+            <span id="quiet-dirty" class="hint" hidden>Hay cambios sin guardar.</span>
+          </div>
+          <div id="quiet-status" class="status" hidden></div>
           <p class="hint">
-            Las notificaciones salen del aviso de WhatsApp. Al hacer clic en un aviso, Wrusp se enfocará abriendo la cuenta correspondiente.
+            Durante una franja no sale ningún aviso de las cuentas elegidas; los mensajes se siguen contando en la insignia. Si la hora de fin es anterior a la de inicio, la franja termina al día siguiente. Al hacer clic en un aviso, Wrusp abre la cuenta que lo recibió.
           </p>
         </section>
 
         <!-- ── Atajos ──────────────────────────────────── -->
-        <section class="panel shortcuts" id="panel-atajos" role="tabpanel" hidden>
+        <section class="panel shortcuts" id="panel-atajos" role="tabpanel" aria-labelledby="tab-atajos" tabindex="0" hidden>
           <h2>Atajos de teclado</h2>
           <ul class="keys">
-            <li><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>9</kbd><span>Cambiar a cuenta específica</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd><span>Cuenta siguiente / anterior</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>P</kbd><span>Ajustes</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>U</kbd><span>Añadir cuenta</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>W</kbd><span>Ocultar en la bandeja</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>Q</kbd><span>Salir</span></li>
-            <li><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd><span>Zoom (se recuerda por cuenta)</span></li>
-            <li><kbd>F5</kbd><span>Recargar la vista</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>9</kbd></span><span>Cambiar a una cuenta concreta</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>Tab</kbd></span><span>Cuenta siguiente</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Tab</kbd></span><span>Cuenta anterior</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>P</kbd></span><span>Ajustes</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>U</kbd></span><span>Añadir cuenta</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>W</kbd></span><span>Ocultar en la bandeja</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>Q</kbd></span><span>Salir</span></li>
+            <li><span class="combo"><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></span><span>Zoom (se recuerda por cuenta)</span></li>
+            <li><span class="combo"><kbd>F5</kbd></span><span>Recargar la vista</span></li>
+            <li><span class="combo"><kbd>F6</kbd></span><span>Ir a la barra de cuentas con el teclado</span></li>
           </ul>
+          <p class="hint">
+            En la barra de cuentas, las flechas, <kbd>Inicio</kbd> y <kbd>Fin</kbd> pasan de un botón a otro, <kbd>Intro</kbd> abre la cuenta y <kbd>Esc</kbd> devuelve el foco al chat. En esta página, las secciones del menú también se recorren con las flechas, <kbd>Inicio</kbd> y <kbd>Fin</kbd>.
+          </p>
+        </section>
+
+        <!-- ── Copia de preferencias ───────────────────── -->
+        <section class="panel backup" id="panel-copia" role="tabpanel" aria-labelledby="tab-copia" tabindex="0" hidden>
+          <h2>Copia de preferencias</h2>
+          <div class="card">
+            <h3>Exportar</h3>
+            <p class="hint">
+              Guarda en un fichero el tema, el icono, las opciones de comportamiento y de avisos, los horarios de silencio y, de cada cuenta, el nombre, el color, el silencio y el orden.
+            </p>
+            <div class="row-actions">
+              <button type="button" id="prefs-export">Exportar a una carpeta…</button>
+            </div>
+            <div id="prefs-export-status" class="status" hidden></div>
+          </div>
+          <div class="card">
+            <h3>Importar</h3>
+            <p class="hint">
+              Antes de cambiar nada se enseña lo que cambiaría. Importar dos veces el mismo fichero no duplica cuentas.
+            </p>
+            <div class="row-actions">
+              <button type="button" id="prefs-import">Elegir un fichero…</button>
+            </div>
+            <div id="prefs-preview" class="preview" hidden>
+              <p id="prefs-preview-title"></p>
+              <ul id="prefs-preview-changes"></ul>
+              <ul id="prefs-preview-notes" class="notes"></ul>
+              <div class="confirm-actions">
+                <button type="button" id="prefs-apply" class="primary">Aplicar estos cambios</button>
+                <button type="button" id="prefs-cancel">Cancelar</button>
+              </div>
+            </div>
+            <div id="prefs-import-status" class="status" hidden></div>
+          </div>
+          <p class="hint">
+            La copia <strong>no</strong> incluye sesiones, cookies, mensajes, registros ni vídeos. En otro equipo tendrás que volver a vincular cada cuenta con el teléfono.
+          </p>
         </section>
 
         <!-- ── Diagnóstico ─────────────────────────────── -->
-        <section class="panel diagnostics" id="panel-diagnostico" role="tabpanel" hidden>
+        <section class="panel diagnostics" id="panel-diagnostico" role="tabpanel" aria-labelledby="tab-diagnostico" tabindex="0" hidden>
           <h2>Diagnóstico del sistema</h2>
           <div class="diag-grid">
             <div class="diag-card">
               <div class="diag-title">Vídeo H.264 (GStreamer)</div>
-              <div class="diag-status" id="diag-h264">Comprobando…</div>
+              <div class="diag-status" id="diag-h264">Sin consultar</div>
               <p class="hint" id="diag-h264-detail"></p>
             </div>
             <div class="diag-card">
               <div class="diag-title">Audio AAC (GStreamer)</div>
-              <div class="diag-status" id="diag-aac">Comprobando…</div>
+              <div class="diag-status" id="diag-aac">Sin consultar</div>
+              <p class="hint" id="diag-aac-detail"></p>
             </div>
             <div class="diag-card">
               <div class="diag-title">Motor WebKitGTK</div>
@@ -209,21 +353,29 @@
               <div class="diag-value" id="diag-logs">…</div>
             </div>
           </div>
-          <div class="diag-actions">
+          <div class="row-actions">
             <button type="button" id="refresh-diagnostics">Actualizar</button>
-            <button type="button" id="clear-gst-cache">Limpiar caché de GStreamer</button>
-            <button type="button" id="copy-report">Copiar informe de diagnóstico</button>
-            <span id="diag-action-status" class="hint"></span>
           </div>
-          <p class="hint">
-            El informe lleva versión, motor, códecs y tamaños, y es lo que hace falta para abrir una incidencia. No lleva nombres de cuentas, identificadores ni mensajes, y las rutas personales salen como <code>~</code>.
-          </p>
+          <div id="diag-status" class="status" hidden></div>
+
+          <!-- ── Informe técnico ──────────────────────── -->
+          <div class="card">
+            <h3>Informe técnico</h3>
+            <p class="hint">
+              Lleva versión, motor, códecs y tamaños, y es lo que hace falta para abrir una incidencia. No lleva nombres de cuentas, identificadores ni mensajes, y las rutas personales salen como <code>~</code>.
+            </p>
+            <div class="row-actions">
+              <button type="button" id="copy-report">Copiar el informe</button>
+            </div>
+            <div id="report-status" class="status" hidden></div>
+          </div>
 
           <!-- ── Registro ─────────────────────────────── -->
           <details class="log-viewer" id="log-viewer">
             <summary>Ver el registro</summary>
+            <p class="hint" id="log-path"></p>
             <div class="log-controls">
-              <input type="search" id="log-search" placeholder="Buscar en el registro" />
+              <input type="search" id="log-search" placeholder="Buscar en el registro" aria-label="Buscar en el registro" />
               <select id="log-filter" aria-label="Filtrar el registro">
                 <option value="todo">Todo</option>
                 <option value="wrusp">Solo Wrusp</option>
@@ -232,29 +384,60 @@
                 <option value="errores">Errores</option>
               </select>
               <button type="button" id="log-refresh">Actualizar</button>
-              <button type="button" id="log-copy">Copiar</button>
+              <button type="button" id="log-copy" disabled>Copiar</button>
             </div>
             <p class="hint" id="log-summary"></p>
             <pre class="log-lines" id="log-lines" tabindex="0"></pre>
           </details>
-          <p class="hint">
-            Si los vídeos no se reproducen tras instalar códecs en tu distribución, pulsa «Limpiar caché de GStreamer» y reinicia Wrusp con «Salir» desde la bandeja.
-          </p>
-          <label class="toggle">
-            <input data-toggle="saveFailedMedia" type="checkbox" />
-            <span>Guardar los vídeos que no se reproducen para analizarlos</span>
-          </label>
-          <p class="hint">
-            Hasta cinco por sesión, en la subcarpeta <code>medios-fallidos</code> de la carpeta de registros. Tiene efecto inmediato. Son tus mensajes: desactívalo cuando termines.
-          </p>
+
+          <!-- ── Caché de GStreamer ───────────────────── -->
+          <div class="card">
+            <h3>Caché de GStreamer</h3>
+            <p class="hint">
+              Si los vídeos no se reproducen tras instalar códecs en tu distribución, límpiala y reinicia Wrusp con «Salir» desde la bandeja.
+            </p>
+            <div class="row-actions">
+              <button type="button" id="clear-gst-cache">Limpiar la caché de GStreamer</button>
+            </div>
+            <div id="gst-status" class="status" hidden></div>
+          </div>
+
+          <!-- ── Medios de diagnóstico ────────────────── -->
+          <div class="card media-card">
+            <h3>Medios de diagnóstico</h3>
+            <label class="toggle">
+              <input data-toggle="saveFailedMedia" type="checkbox" />
+              <span>Guardar los vídeos que no se reproducen para analizarlos</span>
+            </label>
+            <div class="status" data-toggle-status="saveFailedMedia" hidden></div>
+            <p class="hint">
+              Como mucho cinco por sesión, entre todas las cuentas. Tiene efecto inmediato. Son tus mensajes: desactívalo y bórralos cuando termines.
+            </p>
+            <p class="status warn" id="media-forced" hidden></p>
+            <p class="hint" id="media-summary"></p>
+            <ul id="media-list" class="media-list" aria-label="Medios de diagnóstico guardados"></ul>
+            <div class="row-actions">
+              <button type="button" id="media-open">Abrir la carpeta</button>
+              <button type="button" id="media-refresh">Actualizar</button>
+              <button type="button" id="media-delete" class="danger" disabled>Borrar los seleccionados…</button>
+            </div>
+            <div class="confirm" id="media-confirm" hidden>
+              <p id="media-confirm-text"></p>
+              <div class="confirm-actions">
+                <button type="button" id="media-confirm-yes" class="danger">Borrar</button>
+                <button type="button" id="media-confirm-no">Cancelar</button>
+              </div>
+            </div>
+            <div id="media-status" class="status" hidden></div>
+          </div>
         </section>
 
         <!-- ── Acerca de ───────────────────────────────── -->
-        <section class="panel about" id="panel-acerca" role="tabpanel" hidden>
+        <section class="panel about" id="panel-acerca" role="tabpanel" aria-labelledby="tab-acerca" tabindex="0" hidden>
           <h2>Acerca de Wrusp</h2>
           <p class="about-version">
             Versión <strong id="about-version">…</strong>
-            <span id="about-update" class="about-update"></span>
+            <span id="about-update" class="about-update" aria-live="polite"></span>
           </p>
           <p class="hint">
             Cliente de escritorio no oficial de WhatsApp, escrito en Rust con
@@ -265,6 +448,7 @@
           <div class="update-prompt" id="update-prompt" hidden>
             <p class="update-title" id="update-title"></p>
             <p class="hint" id="update-detail"></p>
+            <p class="status error" id="update-error" role="alert" hidden></p>
             <div class="update-actions">
               <button type="button" id="update-download" class="primary">Descargar</button>
               <button type="button" id="update-notes">Ver las novedades</button>
@@ -277,6 +461,7 @@
             <button type="button" data-link="issues">Informar de un fallo</button>
             <button type="button" data-link="license">Licencia (Apache-2.0)</button>
           </div>
+          <div id="about-status" class="status" hidden></div>
         </section>
       </div>
     </div>

@@ -128,22 +128,61 @@ fn apply_color_scheme(app: &AppHandle, value: &zbus::zvariant::Value) {
     }
 }
 
-/// JS que fija la preferencia de tema de WhatsApp Web.
-fn whatsapp_theme_js(mode: ThemeMode) -> &'static str {
+/// Nombre del tema tal como viaja a la página.
+fn mode_name(mode: ThemeMode) -> &'static str {
     match mode {
-        ThemeMode::Dark => "localStorage.setItem('theme', JSON.stringify('dark'));",
-        ThemeMode::Light => "localStorage.setItem('theme', JSON.stringify('light'));",
-        ThemeMode::System => "localStorage.removeItem('theme');",
+        ThemeMode::Dark => "dark",
+        ThemeMode::Light => "light",
+        ThemeMode::System => "system",
     }
 }
 
+/// Fija la preferencia de tema de WhatsApp Web **con el tema vigente**.
+///
+/// El script de arranque de una vista se registra una sola vez, al crearla,
+/// así que lo que lleve escrito es para siempre. Hasta la 0.4.26 llevaba el
+/// tema de ese momento: al cambiarlo en ajustes se escribía el nuevo en
+/// `localStorage` y se recargaba la vista, y la recarga volvía a ejecutar el
+/// script con el tema viejo, que lo pisaba. Las cuentas ya abiertas se
+/// quedaban en el tema con el que arrancaron hasta reiniciar Wrusp (A09).
+///
+/// Ahora el tema que manda es el que Wrusp deja en `sessionStorage`, que
+/// sobrevive a las recargas de la vista (F5 incluido) y muere con ella; el
+/// que va escrito en el script solo vale para la primera carga. `__TEMA__` se
+/// sustituye por el tema con el que se crea la vista y `__CAMBIO__`, al
+/// cambiarlo en caliente, por el nuevo.
+const THEME_JS: &str = r#"(function () {
+  try {
+    var cambio = __CAMBIO__;
+    var tema = cambio;
+    try {
+      if (cambio) sessionStorage.setItem('wrusp-tema', cambio);
+      else tema = sessionStorage.getItem('wrusp-tema');
+    } catch (e) { /* sin almacenamiento de sesión: vale el del script */ }
+    if (tema !== 'dark' && tema !== 'light' && tema !== 'system') tema = __TEMA__;
+    if (tema === 'system') localStorage.removeItem('theme');
+    else localStorage.setItem('theme', JSON.stringify(tema));
+    if (cambio) location.reload();
+  } catch (e) { /* sin almacenamiento aún */ }
+})();"#;
+
 /// Script que se ejecuta antes de que cargue WhatsApp Web.
 pub fn whatsapp_init_script(mode: ThemeMode) -> String {
-    format!(
-        "(function() {{ try {{ {} }} catch (e) {{ /* sin storage aún */ }} }})();",
-        whatsapp_theme_js(mode)
-    )
+    THEME_JS
+        .replace("__CAMBIO__", "null")
+        .replace("__TEMA__", &format!("'{}'", mode_name(mode)))
 }
+
+/// Script que cambia el tema de una vista ya abierta y la recarga.
+fn whatsapp_change_script(mode: ThemeMode) -> String {
+    let tema = format!("'{}'", mode_name(mode));
+    THEME_JS
+        .replace("__CAMBIO__", &tema)
+        .replace("__TEMA__", &tema)
+}
+
+/// El tema que tienen puesto las vistas, para no recargarlas por nada.
+static APPLIED: std::sync::Mutex<Option<ThemeMode>> = std::sync::Mutex::new(None);
 
 #[tauri::command]
 pub fn get_theme(state: tauri::State<'_, ConfigState>) -> ThemeMode {
@@ -167,13 +206,15 @@ pub fn set_theme(app: AppHandle, theme: ThemeMode) -> Result<(), String> {
 /// recarga).
 pub fn apply_window_theme(app: &AppHandle) {
     let mode = app.state::<ConfigState>().0.lock().unwrap().theme;
+    *APPLIED.lock().unwrap() = Some(mode);
     if let Some(window) = app.get_window(shell::MAIN_WINDOW) {
         let _ = window.set_theme(to_tauri_theme(mode));
     }
 }
 
 /// Aplica el tema actual a la ventana y a las vistas de WhatsApp abiertas
-/// (recargándolas: WhatsApp lee la preferencia al arrancar).
+/// (recargándolas: WhatsApp lee la preferencia al arrancar). Si el tema no ha
+/// cambiado desde la última vez, no recarga nada.
 pub fn apply_theme(app: &AppHandle) {
     let mode = app.state::<ConfigState>().0.lock().unwrap().theme;
 
@@ -182,13 +223,12 @@ pub fn apply_theme(app: &AppHandle) {
     };
     let _ = window.set_theme(to_tauri_theme(mode));
 
-    let script = format!(
-        "(function() {{ try {{ {} location.reload(); }} catch (e) {{}} }})();",
-        whatsapp_theme_js(mode)
-    );
-    for view in window.webviews() {
-        if view.label() != shell::SETTINGS_VIEW {
-            let _ = view.eval(&script);
+    if APPLIED.lock().unwrap().replace(mode) != Some(mode) {
+        let script = whatsapp_change_script(mode);
+        for view in window.webviews() {
+            if view.label() != shell::SETTINGS_VIEW {
+                let _ = view.eval(&script);
+            }
         }
     }
 

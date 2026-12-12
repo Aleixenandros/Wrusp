@@ -2,4 +2,4 @@
 # Rustty). Fijado, no flotante: un Rust nuevo en el runner no debe poder
 # romper un build sin que haya cambiado el código.
 [toolchain]
-channel = "1.97.1"
+channel = "1.100.1"

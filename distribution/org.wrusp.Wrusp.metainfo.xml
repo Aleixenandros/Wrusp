@@ -23,6 +23,26 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.27" date="2026-12-12">
+      <description>
+        <p>Un fichero de configuración ilegible ya no se pierde, los adjuntos cortados no se mezclan y las descargas a medias no se dan por buenas. Se puede elegir qué cuentas se conectan al iniciar, cuánto enseñan los avisos y en qué horarios callan, y llevar las preferencias a otro equipo. La barra de cuentas se maneja con el teclado y la cuenta activa se reconoce sin depender del color.</p>
+      </description>
+    </release>
+    <release version="0.4.26" date="2026-11-23">
+      <description>
+        <p>Los vídeos y GIF vuelven a reproducirse con el nuevo reproductor de WhatsApp Web.</p>
+      </description>
+    </release>
+    <release version="0.4.25" date="2026-10-30">
+      <description>
+        <p>La barra lateral pasa a ser un panel propio de la ventana, fuera de las páginas: los menús de WhatsApp dejan de salir desplazados o recortados. El informe de diagnóstico incluye el audio y el registro mide cuánto tarda un GIF en arrancar.</p>
+      </description>
+    </release>
+    <release version="0.4.24" date="2026-10-30">
+      <description>
+        <p>Los sonidos de WhatsApp vuelven a oírse por el dispositivo que toca, el selector de reacciones ya no se recorta por la derecha y un GIF que se quede parado a la vista se reanuda solo.</p>
+      </description>
+    </release>
     <release version="0.4.23" date="2026-10-08">
       <description>
         <p>Compatibilidad del filtro multimedia con Ubuntu: las notificaciones, el tema del escritorio y la instancia única usan el bus original mientras WebKit mantiene el filtro de reproductores.</p>

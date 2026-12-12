@@ -527,20 +527,29 @@ pub fn fix_large_mp4_blobs_script() -> String {
   }
 
   // Volcado a disco de los medios que fallan, para analizarlos con
-  // `gst-discoverer-1.0` o `ffprobe`. La página retiene los últimos cinco y
-  // avisa; es Rust quien decide, con el interruptor de ajustes o la variable
-  // de entorno del momento, si los pide por `__wruspLeerFallido`. La 0.4.9
-  // fijaba la decisión en un script de arranque evaluado al crear la vista, y
-  // activar el interruptor después no servía de nada.
+  // `gst-discoverer-1.0` o `ffprobe`. La página retiene los últimos cinco que
+  // ofrece y avisa; es Rust quien decide, con el interruptor de ajustes o la
+  // variable de entorno del momento, si los pide por `__wruspLeerFallido`. La
+  // 0.4.9 fijaba la decisión en un script de arranque evaluado al crear la
+  // vista, y activar el interruptor después no servía de nada.
+  //
+  // El tope de cinco **por sesión** no se lleva aquí sino en Rust (A04): esta
+  // cuenta es de una sola vista y vuelve a cero al recargar. Lo de aquí solo
+  // acota lo que se retiene mientras Rust contesta: si no lo quiere, manda
+  // soltarlo (`__wruspDescartarFallido`), y cuando el cupo se acaba, que no
+  // se le ofrezca nada más (`__wruspCupoAgotado`).
   const fallidosGuardados = new Map(); // id → blob
   let contadorFallidos = 0;
+  let cupoAgotado = false;
   function ofrecerVolcado(blob) {
-    if (!blob) return;
+    if (!blob || cupoAgotado) return;
     while (fallidosGuardados.size >= 5) fallidosGuardados.delete(fallidosGuardados.keys().next().value);
     const id = 'f' + (++contadorFallidos);
     fallidosGuardados.set(id, blob);
     if (window.__wruspOrden) window.__wruspOrden('medio-fallido/' + id);
   }
+  window.__wruspDescartarFallido = function (id) { fallidosGuardados.delete(id); };
+  window.__wruspCupoAgotado = function () { cupoAgotado = true; fallidosGuardados.clear(); };
   window.__wruspLeerFallido = async function (id) {
     const blob = fallidosGuardados.get(id);
     fallidosGuardados.delete(id);
@@ -597,6 +606,7 @@ pub fn fix_large_mp4_blobs_script() -> String {
   const crearUrl = URL.createObjectURL;
   const revocarUrl = URL.revokeObjectURL;
   const reproducirNativo = HTMLMediaElement.prototype.play;
+  const pausarNativo = HTMLMediaElement.prototype.pause;
   const cargarNativo = HTMLMediaElement.prototype.load;
   const descriptorMedio = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
   const descriptorFuente = Object.getOwnPropertyDescriptor(HTMLSourceElement.prototype, 'src');
@@ -682,7 +692,8 @@ pub fn fix_large_mp4_blobs_script() -> String {
         if (!entrada.isIntersecting) {
           if (entregaAutomatica(medio) && !medio.paused) {
             pausadosPorWrusp.add(medio);
-            try { medio.pause(); } catch (e) { /* el medio ya no está */ }
+            // La pausa nativa: esta es de Wrusp, no de la página (A06).
+            try { pausarNativo.call(medio); } catch (e) { /* el medio ya no está */ }
           }
           continue;
         }
@@ -695,7 +706,7 @@ pub fn fix_large_mp4_blobs_script() -> String {
           pausadosPorWrusp.delete(medio);
           if (medio.paused && !medio.ended) {
             try {
-              const p = medio.play();
+              const p = reproducir(medio);
               if (p && p.catch) p.catch(() => {});
             } catch (e) { /* sin gesto de usuario no siempre deja */ }
           }
@@ -744,9 +755,29 @@ pub fn fix_large_mp4_blobs_script() -> String {
   // `autoplay` que están a la vista con datos: uno en pausa dos tics
   // seguidos se reanuda y se anota cómo estaba; uno sin pausar cuyo tiempo
   // no avanza lo tiene suspendido el motor, que para los vídeos silenciosos
-  // que cree fuera del viewport (`managePlayerSuspend`), y desde aquí solo se
-  // puede anotar. Solo silenciosos: un vídeo con sonido lo arranca quien lo
-  // pulsa, y a uno pausado por el usuario no se le lleva la contraria.
+  // que cree fuera del viewport (`managePlayerSuspend`). Solo silenciosos: un
+  // vídeo con sonido lo arranca quien lo pulsa, y a uno pausado por el
+  // usuario no se le lleva la contraria.
+  //
+  // Al suspendido se le vuelve a pedir que reproduzca (A07). Leído en el
+  // fuente de WebKitGTK 2.54 (`MediaPlayerPrivateGStreamer.cpp`): mientras
+  // está suspendido, el motor guarda la orden de reproducir y la aplica al
+  // volver a verlo, pero si en ese momento el pipeline está prerrodando el
+  // cambio de estado se rechaza y la orden ya se ha gastado; y cualquier
+  // cambio a pausa de por medio la borra. El elemento queda sin pausar, con
+  // datos y el tiempo clavado: lo que se vio en el GIF que volvía al chat sin
+  // avanzar. Para el motor ese reproductor está en pausa, así que un `play()`
+  // sobre el elemento —que no está pausado, y por eso no dispara eventos— le
+  // vuelve a mandar la orden. Si de verdad lo cree fuera de la ventana, la
+  // guarda otra vez y no pasa nada. Tres intentos por atasco, no más.
+  //
+  // Y solo los que **tienen que estar en marcha** (A06). Recibir la fuente sin
+  // esperar a `play()` no es querer reproducirse: el vídeo del reproductor
+  // Comet la recibe para poder dar metadatos, y hasta la 0.4.26 eso bastaba
+  // para que el vigía lo reanudara a los dos segundos de pausarlo el usuario.
+  // Un GIF (`autoplay`) tiene que estar en marcha siempre que se ve; uno sin
+  // `autoplay`, solo si lo último que pidió la página fue `play()`.
+  const debeEstarEnMarcha = (v) => v.autoplay || v.__wruspPedido === 'play';
   const VIGIA_CADA = 1000;
   let avisosVigia = 0;
   const avisarVigia = (texto) => {
@@ -767,6 +798,8 @@ pub fn fix_large_mp4_blobs_script() -> String {
       }
       const antes = v.__wruspQuieto;
       const ahora = { t: v.currentTime, pausado: v.paused };
+      // Avanza: si estuvo atascado, ya no lo está.
+      if (antes && !ahora.pausado && antes.t !== ahora.t && v.__wruspEmpujes) delete v.__wruspEmpujes;
       // Primer tic quieto, o algo ha cambiado desde el anterior: se espera.
       if (!antes || antes.pausado !== ahora.pausado || (!ahora.pausado && antes.t !== ahora.t)) {
         v.__wruspQuieto = ahora;
@@ -775,14 +808,21 @@ pub fn fix_large_mp4_blobs_script() -> String {
       delete v.__wruspQuieto;
       const detalle = ' (datos ' + v.readyState + ', red ' + v.networkState + ', t ' + ahora.t.toFixed(1) + ')';
       if (ahora.pausado) {
+        // En pausa porque así se dejó: nadie de aquí lo pone en marcha.
+        if (!debeEstarEnMarcha(v)) continue;
         pausadosPorWrusp.delete(v);
         avisarVigia('GIF a la vista y en pausa: se reanuda' + detalle);
         try {
           const p = reproducirNativo.call(v);
           if (p && p.catch) p.catch(() => {});
         } catch (e) { /* sin gesto de usuario no siempre deja */ }
-      } else {
-        avisarVigia('GIF a la vista sin pausar y sin avanzar: el motor lo tiene suspendido' + detalle);
+      } else if ((v.__wruspEmpujes || 0) < 3) {
+        v.__wruspEmpujes = (v.__wruspEmpujes || 0) + 1;
+        avisarVigia('GIF a la vista sin pausar y sin avanzar: el motor lo tiene suspendido; se le vuelve a pedir que reproduzca (' + v.__wruspEmpujes + ' de 3)' + detalle);
+        try {
+          const p = reproducirNativo.call(v);
+          if (p && p.catch) p.catch(() => {});
+        } catch (e) { /* sin gesto de usuario no siempre deja */ }
       }
     }
   }, VIGIA_CADA);
@@ -1079,7 +1119,7 @@ pub fn fix_large_mp4_blobs_script() -> String {
     const origen = medio.__wruspOrigen;
     if (!origen || medio.isConnected || medio.querySelector('source[src]')) return;
     if (medio.error || medio.seeking || medio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-    try { if (!medio.paused) medio.pause(); } catch (e) { /* el medio ya no está */ }
+    try { if (!medio.paused) pausarNativo.call(medio); } catch (e) { /* el medio ya no está */ }
     olvidarMarca(medio);
     quitarAtributo.call(medio, 'src');
     // Sin fuente, `load()` deja el motor vacío sin disparar `error` (ver `relevar`).
@@ -1194,13 +1234,39 @@ pub fn fix_large_mp4_blobs_script() -> String {
     if (conFuente(urlDe(nodo))) aplazarPrecarga(medio);
   }
 
-  HTMLMediaElement.prototype.play = function () {
-    const medio = this;
+  // Entrega lo que el medio tenga pendiente y lo reproduce. Por aquí pasan el
+  // `play()` de la página y las reanudaciones de Wrusp.
+  function reproducir(medio) {
     vigilarFallo(medio);
     ponerPrecarga(medio, 'auto');
     const pendientes = entregarTodas(medio, true);
     if (!pendientes.length) return reproducirNativo.call(medio);
-    return Promise.all(pendientes).then(() => reproducirNativo.call(medio));
+    return Promise.all(pendientes).then(() => {
+      // Pausado mientras se preparaba la fuente: arrancar ahora sería llevarle
+      // la contraria a quien lo pausó. Es lo que hace el motor con un `play()`
+      // al que le sigue un `pause()`.
+      if (medio.__wruspPedido === 'pause')
+        throw new DOMException('The play() request was interrupted by a call to pause().', 'AbortError');
+      return reproducirNativo.call(medio);
+    });
+  }
+
+  // Lo último que pidió la página para este medio, `play()` o `pause()`, queda
+  // apuntado en `__wruspPedido`. Las pausas de Wrusp (al salir de pantalla, al
+  // desmontar) y las del motor (al sacar el vídeo del documento) van por la
+  // pausa nativa y no cuentan: de ellas sí se vuelve solo (A06).
+  HTMLMediaElement.prototype.play = function () {
+    this.__wruspPedido = 'play';
+    return reproducir(this);
+  };
+
+  HTMLMediaElement.prototype.pause = function () {
+    this.__wruspPedido = 'pause';
+    // Si Wrusp lo había pausado al salir de pantalla, ya no le toca a él
+    // reanudarlo. A un GIF sí: WhatsApp también los pausa al salir, y cuenta
+    // con un observador de intersección que aquí no siempre avisa (ADR-040).
+    if (!this.autoplay) pausadosPorWrusp.delete(this);
+    return pausarNativo.call(this);
   };
 
   // `load()` pide la carga tanto como `play()`. La sonda con la que WhatsApp
@@ -1247,6 +1313,10 @@ pub fn fix_large_mp4_blobs_script() -> String {
     soltarRetenida(nodo);
     olvidarMarca(nodo);
     const medio = medioDe(nodo);
+    // Otro vídeo en el mismo elemento: lo que se pidió para el anterior —que
+    // sonara, que se quedara en pausa— no vale para este.
+    if (medio && medio.__wruspPedido !== undefined) delete medio.__wruspPedido;
+    if (medio && medio.__wruspEmpujes) delete medio.__wruspEmpujes;
     // Antes de que la fuente llegue: asignarla arranca la carga en el acto, y
     // aplazar la precarga después ya no la cancela.
     if (medio && conFuente(url)) aplazarPrecarga(medio);

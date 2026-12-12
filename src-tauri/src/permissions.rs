@@ -193,7 +193,7 @@ fn pedir_proceso_web_nuevo(native: &webkit2gtk::WebView) {
 #[cfg(target_os = "linux")]
 pub fn configure(app: &tauri::AppHandle, webview: &tauri::webview::Webview, account_id: &str) {
     use tauri::Manager as _;
-    use webkit2gtk::glib::ObjectExt;
+    use webkit2gtk::glib::prelude::ObjectExt;
     use webkit2gtk::{
         NotificationExt, NotificationPermissionRequest, PermissionRequestExt, SecurityOrigin,
         SettingsExt, UserMediaPermissionRequest, WebContextExt, WebViewExt,

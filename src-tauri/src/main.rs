@@ -12,6 +12,7 @@ mod browser;
 mod clipboard;
 mod config;
 mod diagnostico;
+mod downloads;
 mod filedrop;
 mod icon;
 mod logs;
@@ -19,6 +20,7 @@ mod logs;
 mod mpris;
 mod notifications;
 mod permissions;
+mod prefs;
 mod rail;
 #[cfg(target_os = "linux")]
 mod rail_gtk;
@@ -239,7 +241,11 @@ fn main() {
             accounts::open_account,
             accounts::set_account_color,
             accounts::set_account_muted,
+            accounts::set_account_open_at_start,
             accounts::reorder_accounts,
+            accounts::retry_account,
+            accounts::get_pending_cleanups,
+            accounts::retry_profile_cleanups,
             theme::get_theme,
             theme::set_theme,
             icon::get_app_icon,
@@ -250,6 +256,20 @@ fn main() {
             config::set_log_dir,
             config::open_log_dir,
             config::pick_folder,
+            config::pick_preferences_file,
+            config::get_config_health,
+            config::retry_config_load,
+            config::restore_config_backup,
+            config::start_fresh_config,
+            diagnostico::get_failed_media,
+            diagnostico::delete_failed_media,
+            diagnostico::open_failed_media_dir,
+            prefs::get_notification_settings,
+            prefs::set_notification_detail,
+            prefs::set_quiet_hours,
+            prefs::export_preferences,
+            prefs::preview_preferences_import,
+            prefs::apply_preferences_import,
             config::get_toggles,
             config::set_toggle,
             config::get_about,
@@ -269,8 +289,12 @@ fn main() {
             if let Some(proxy) = mpris::configurar(config::APP_IDENTIFIER) {
                 app.manage(proxy);
             }
-            let cfg = config::load(app.handle());
+            // Si `config.json` está y no se puede leer, se arranca con los
+            // valores de fábrica **sin escribir nada** hasta que el usuario
+            // lo resuelva en Ajustes (A01).
+            let (cfg, problema) = config::load(app.handle());
             app.manage(ConfigState(Mutex::new(cfg)));
+            app.manage(config::ConfigHealth(Mutex::new(problema)));
 
             let handle = app.handle().clone();
             notifications::on_open_path(config::open_path);
@@ -287,9 +311,11 @@ fn main() {
             // `apply_theme` la recargaría (ver `theme`).
             theme::apply_window_theme(app.handle());
             theme::watch_system_theme(app.handle());
-            tray::create(app.handle())?;
+            tray::create_when_possible(app.handle())?;
             icon::apply(app.handle());
             logs::watch_main_thread(app.handle());
+            // Perfiles de cuentas borradas que no se llegaron a eliminar.
+            accounts::resume_profile_cleanups(app.handle());
 
             if std::env::args().any(|a| a == "--hidden") {
                 if let Some(w) = app.get_window(shell::MAIN_WINDOW) {

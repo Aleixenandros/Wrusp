@@ -1,29 +1,40 @@
 /* Wrusp — ventana de gestión. Tema por variables + [data-theme]. */
 
+/* Los colores de texto y de relleno se eligen para que cualquier texto llegue
+   a 4,5:1 sobre su fondo en los dos temas: el verde de marca (#1fa855) no
+   llega con texto blanco encima, así que en claro se usa uno más oscuro. */
 :root {
   --bg: #f4f6f5;
   --surface: #ffffff;
-  --border: #dde3e0;
+  --border: #d5dcd8;
   --text: #16211c;
-  --text-dim: #5c6b64;
-  --accent: #1fa855;
-  --accent-hover: #178a45;
+  --text-dim: #55635c;
+  --accent: #15803d;
+  --accent-hover: #116a32;
   --accent-text: #ffffff;
-  --danger: #d63b3b;
-  --danger-hover: #b52f2f;
+  --accent-soft: #e3f3e9;
+  --danger: #c62f2f;
+  --danger-hover: #a32626;
+  --danger-soft: #fbeaea;
+  --warn: #92400e;
+  --warn-soft: #fdf1dc;
 }
 
 [data-theme="dark"] {
   --bg: #10151a;
   --surface: #1a2129;
-  --border: #2b343d;
+  --border: #303a44;
   --text: #e6ebe8;
-  --text-dim: #94a29b;
+  --text-dim: #9aa8a1;
   --accent: #22c063;
   --accent-hover: #2ad871;
   --accent-text: #06130b;
-  --danger: #ef6a6a;
-  --danger-hover: #ff8080;
+  --accent-soft: #15301f;
+  --danger: #f07a7a;
+  --danger-hover: #ff9494;
+  --danger-soft: #3a1c1f;
+  --warn: #fbbf24;
+  --warn-soft: #3a2c10;
 }
 
 * {
@@ -41,14 +52,21 @@ html {
 body {
   min-height: 100%;
   overflow-y: auto;
-}
-
-body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
   font-size: 15px;
   user-select: none;
+}
+
+/* Lo que alguien puede querer copiar —una ruta, un error, el registro— sí se
+   puede seleccionar. */
+.status,
+.hint code,
+.diag-value,
+.log-lines,
+.banner p {
+  user-select: text;
 }
 
 .app {
@@ -61,6 +79,217 @@ body {
      ajustes se leen mejor sin ocupar todo el ancho. */
   max-width: 900px;
   margin: 0 auto;
+}
+
+/* ── Controles ────────────────────────────────────────── */
+/* Un botón sin más es el secundario; los demás se dicen con su clase. */
+button {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--text-dim);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button[aria-busy="true"],
+input[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+button.primary:hover {
+  background: var(--accent-hover);
+  border-color: transparent;
+}
+
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+button.danger:hover {
+  color: var(--danger-hover);
+  border-color: var(--danger-hover);
+  background: var(--danger-soft);
+}
+
+/* El foco se ve siempre que se llega con el teclado, en cualquier control. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input[type="text"],
+input[type="search"],
+input[type="time"],
+select {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+input[type="text"]:focus,
+input[type="search"]:focus,
+input[type="time"]:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+h3 {
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+.panel > h3 {
+  margin-top: 18px;
+}
+
+.hint {
+  margin-top: 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* ── Estado junto al control ──────────────────────────── */
+/* Qué ha pasado con el control de al lado: un error con su motivo y su
+   «Reintentar», un cambio que espera al reinicio, una confirmación. El aviso
+   flotante se va solo; esto se queda hasta que deja de ser verdad. */
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 3px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.status[hidden] {
+  display: none;
+}
+
+.status.error {
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--text);
+}
+
+.status.warn,
+.status.pending {
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--text);
+}
+
+.status.ok {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.status button {
+  padding: 4px 9px;
+  font-size: 12px;
+  background: var(--surface);
+}
+
+/* ── Configuración ilegible ───────────────────────────── */
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: var(--danger-soft);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.banner[hidden] {
+  display: none;
+}
+
+.banner-title {
+  font-size: 15px;
+}
+
+.banner p:empty {
+  display: none;
+}
+
+.banner ul,
+.preview ul {
+  margin: 4px 0 0 18px;
+}
+
+.banner-actions,
+.confirm-actions,
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.banner-actions button,
+.banner .confirm-actions button {
+  background: var(--surface);
+}
+
+.banner-actions button.primary {
+  background: var(--accent);
+}
+
+.confirm {
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.confirm[hidden] {
+  display: none;
 }
 
 /* ── Menú de secciones + panel ────────────────────────── */
@@ -89,10 +318,8 @@ body {
   color: var(--text-dim);
   border-radius: 10px;
   padding: 9px 11px;
-  font: inherit;
   font-size: 14px;
   text-align: left;
-  cursor: pointer;
 }
 
 .nav button:hover {
@@ -136,6 +363,12 @@ body {
   display: none;
 }
 
+/* El panel recibe el foco para que el lector de pantalla lo anuncie, pero no
+   hace falta rodearlo entero con un anillo. */
+.panel:focus-visible {
+  outline: none;
+}
+
 .panel h2 {
   font-size: 13px;
   text-transform: uppercase;
@@ -147,9 +380,10 @@ body {
 /* Fila de «etiqueta a la izquierda, control a la derecha». */
 .field {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -163,6 +397,19 @@ body {
 
 .field-icon {
   margin-top: 14px;
+}
+
+/* Bloque con título propio dentro de un panel. */
+.card {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.card .hint:first-of-type {
+  margin-top: 0;
 }
 
 /* ── Cabecera ─────────────────────────────────────────── */
@@ -212,11 +459,10 @@ h1 {
 
 .theme-switch button {
   border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--text-dim);
   padding: 7px 12px;
-  font-size: 13px;
-  cursor: pointer;
 }
 
 .theme-switch button:hover {
@@ -228,49 +474,25 @@ h1 {
   color: var(--accent-text);
 }
 
+.theme-switch button:focus-visible {
+  outline-offset: -2px;
+}
+
 /* ── Alta de cuentas ──────────────────────────────────── */
 #add-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
 
-input[type="text"] {
-  flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 14px;
-  outline: none;
+#add-form input {
+  flex: 1 1 200px;
 }
 
-input[type="text"]:focus {
-  border-color: var(--accent);
-}
-
-button.primary {
-  border: none;
-  background: var(--accent);
-  color: var(--accent-text);
-  border-radius: 10px;
+#add-form button {
   padding: 10px 14px;
   font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-button.primary:hover {
-  background: var(--accent-hover);
-}
-
-.hint {
-  margin-top: 8px;
-  color: var(--text-dim);
-  font-size: 12.5px;
-  line-height: 1.45;
 }
 
 /* ── Selector de icono ────────────────────────────────── */
@@ -311,7 +533,6 @@ button.primary:hover {
   border: 2px solid transparent;
   border-radius: 10px;
   padding: 5px;
-  cursor: pointer;
   line-height: 0;
   background-color: #eef0ef;
   background-image:
@@ -335,52 +556,36 @@ button.primary:hover {
 }
 
 /* ── Carpetas ─────────────────────────────────────────── */
+.folder + .folder {
+  margin-top: 10px;
+}
+
+/* El campo se encoge antes que los botones, y si aun así no caben, los
+   botones bajan a otra fila. */
 .folder-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.folder-row + .folder-row {
-  margin-top: 8px;
-}
-
-.folder-row span {
+.folder-row label {
   flex: 0 0 84px;
   font-size: 13px;
   color: var(--text-dim);
 }
 
 .folder-row input {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 160px;
   padding: 7px 9px;
   font-size: 13px;
 }
 
 .folder-row button {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  cursor: pointer;
   white-space: nowrap;
 }
 
-.folder-row button:hover {
-  color: var(--text);
-  border-color: var(--text-dim);
-}
-
-.error {
-  margin-top: 8px;
-  color: var(--danger);
-  font-size: 12.5px;
-}
-
-/* ── Comportamiento y atajos ──────────────────────────── */
+/* ── Interruptores ────────────────────────────────────── */
 .toggle {
   display: flex;
   align-items: center;
@@ -393,13 +598,23 @@ button.primary:hover {
   font-size: 14px;
 }
 
-.toggle + .toggle {
+.toggle[hidden] {
+  display: none;
+}
+
+.toggle + .toggle,
+.status + .toggle,
+.toggle + .choices {
   margin-top: 8px;
 }
 
-.toggle.disabled {
-  opacity: 0.5;
-  cursor: default;
+/* Dentro de una tarjeta que ya tiene borde no hace falta otro. */
+.toggle.compact,
+.card .toggle {
+  border: none;
+  background: transparent;
+  padding: 6px 0;
+  font-size: 13.5px;
 }
 
 /* Interruptor deslizante, como los de los ajustes del escritorio. La casilla
@@ -414,8 +629,8 @@ button.primary:hover {
   height: 22px;
   margin: 0;
   border-radius: 999px;
-  background: var(--border);
-  border: 1px solid var(--border);
+  background: var(--text-dim);
+  border: 1px solid var(--text-dim);
   cursor: pointer;
   transition: background-color 0.2s ease, border-color 0.2s ease;
 }
@@ -442,11 +657,9 @@ button.primary:hover {
   transform: translateX(18px);
 }
 
-/* El foco tiene que verse: al no ser ya una casilla del navegador, su anillo
-   por defecto no aparece. */
-.toggle input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.toggle input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -456,6 +669,139 @@ button.primary:hover {
   }
 }
 
+/* ── Avisos: detalle y horarios ───────────────────────── */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 8px 12px 10px;
+}
+
+.choices legend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 6px 0;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+
+.choice input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.choice span {
+  display: flex;
+  flex-direction: column;
+}
+
+.choice small {
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.quiet-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 8px;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.quiet-rule legend {
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.quiet-days {
+  display: flex;
+  gap: 4px;
+}
+
+/* Cada día es una casilla con su letra encima: se marca todo el círculo. */
+.day {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.day input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.day input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.day span {
+  position: relative;
+  pointer-events: none;
+  color: var(--text-dim);
+}
+
+.day input:checked + span {
+  color: var(--accent-text);
+}
+
+.quiet-hours,
+.quiet-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+
+.quiet-hours label,
+.quiet-accounts label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quiet-hours input {
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.quiet-accounts {
+  flex: 1 1 100%;
+}
+
+.quiet-accounts input {
+  accent-color: var(--accent);
+}
+
+/* ── Atajos ───────────────────────────────────────────── */
 .keys {
   list-style: none;
   background: var(--surface);
@@ -469,13 +815,21 @@ button.primary:hover {
 
 .keys li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px 12px;
   font-size: 13px;
 }
 
-.keys span {
-  margin-left: auto;
+.keys .combo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.keys li > span:last-child {
   color: var(--text-dim);
 }
 
@@ -490,19 +844,6 @@ kbd {
 }
 
 /* ── Lista de cuentas ─────────────────────────────────── */
-.accounts {
-  display: flex;
-  flex-direction: column;
-}
-
-.accounts h2 {
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-dim);
-  margin-bottom: 8px;
-}
-
 /* Sin scroll propio a propósito: la lista crece y quien se desplaza es la
    página entera, para no tener dos barras compitiendo. */
 #account-list {
@@ -513,146 +854,181 @@ kbd {
 }
 
 .account {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 10px 12px;
 }
 
-.reorder-btns {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.reorder-btn {
-  padding: 2px !important;
-  width: 20px;
-  height: 16px;
+/* Primera fila: quién es, cómo está y «Abrir». El texto es lo que cede. */
+.account-main {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border-radius: 4px !important;
-}
-
-.reorder-btn svg {
-  width: 12px;
-  height: 12px;
-  stroke: currentColor;
-}
-
-.reorder-btn:disabled {
-  opacity: 0.2;
-  cursor: not-allowed;
+  gap: 10px;
 }
 
 .account .avatar {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--accent-text);
   display: grid;
   place-items: center;
   font-weight: 700;
-  font-size: 15px;
+  font-size: 14px;
   flex-shrink: 0;
-  transition: background-color 0.15s ease;
+}
+
+.account-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .account .name {
-  flex: 1;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.account-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+/* El estado se lee, no se adivina por el color: cada uno lleva su palabra. */
+.chip {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.account input.rename {
+.chip-open {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.chip-loading {
+  border-style: dashed;
+}
+
+.chip-error {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--text);
+}
+
+.account .open {
+  flex-shrink: 0;
+  padding: 8px 14px;
+}
+
+.account .more {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  color: var(--text-dim);
+}
+
+.account .more svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
+.account .more[aria-expanded="true"] {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.account-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.opt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.opt-label {
+  flex: 0 0 64px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.opt-controls {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* El campo se encoge hasta donde haga falta; Guardar y Cancelar bajan a otra
+   fila antes de salirse de la tarjeta. */
+.rename-form {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rename-form input {
+  flex: 1 1 140px;
   padding: 6px 8px;
 }
 
-.account .actions {
+.swatches {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  flex-shrink: 0;
 }
 
-.icon-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 6px;
-  cursor: pointer;
-}
-
-.icon-btn svg {
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-}
-
-.color-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 50% !important;
-  border: 2px solid var(--border) !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-  padding: 0 !important;
-}
-
-.color-btn:hover {
-  transform: scale(1.1);
-}
-
-.mute-btn.active {
-  color: var(--danger);
-  border-color: var(--danger);
-}
-
-.account .actions button {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.account .actions button:hover {
-  color: var(--text);
-  border-color: var(--text-dim);
-}
-
-.account .actions button.open {
+.swatch {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border);
   background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-text);
-  font-weight: 600;
 }
 
-.account .actions button.open:hover {
-  background: var(--accent-hover);
+/* La elegida se distingue por el anillo, no solo por el color. */
+.swatch[aria-pressed="true"] {
+  border-color: var(--surface);
+  box-shadow: 0 0 0 2px var(--text);
 }
 
-.account .actions button.danger {
-  color: var(--danger);
+/* Eliminar va aparte: no es una opción más de la lista. */
+.danger-zone {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
 }
 
-.account .actions button.danger:hover {
-  color: var(--danger-hover);
-  border-color: var(--danger);
+.danger-zone.confirm {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
 }
 
 .empty {
@@ -662,10 +1038,36 @@ kbd {
   font-size: 14px;
 }
 
+.empty[hidden] {
+  display: none;
+}
+
+/* ── Copia de preferencias ────────────────────────────── */
+.preview {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.preview[hidden] {
+  display: none;
+}
+
+.preview .notes {
+  color: var(--text-dim);
+}
+
+.preview ul:empty {
+  display: none;
+}
+
 /* ── Diagnóstico ───────────────────────────────────────── */
 .diag-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 10px;
   margin-top: 6px;
 }
@@ -695,6 +1097,7 @@ kbd {
   word-break: break-all;
 }
 
+/* Sin clase es «no se sabe»: ni verde ni rojo. */
 .diag-status {
   font-size: 13px;
   font-weight: 700;
@@ -703,44 +1106,56 @@ kbd {
   width: fit-content;
   padding: 2px 8px;
   border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--text);
 }
 
 .diag-status.ok {
-  background: rgba(31, 168, 85, 0.15);
-  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .diag-status.warn {
-  background: rgba(245, 158, 11, 0.15);
-  color: #d97706;
+  border-color: var(--warn);
+  background: var(--warn-soft);
 }
 
 .diag-status.error {
-  background: rgba(214, 59, 59, 0.15);
-  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-soft);
 }
 
-.diag-actions {
+.media-list {
+  list-style: none;
+  margin-top: 8px;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.diag-actions button {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 8px 12px;
+.media-list label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 5px 0;
   font-size: 13px;
-  font-weight: 600;
   cursor: pointer;
 }
 
-.diag-actions button:hover {
-  border-color: var(--accent);
+.media-list input {
+  accent-color: var(--accent);
+}
+
+.media-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  color: var(--text-dim);
+  font-size: 12.5px;
 }
 
 /* ── Acerca de ────────────────────────────────────────── */
@@ -760,7 +1175,6 @@ kbd {
 .about-update.nueva {
   color: var(--accent);
   font-weight: 600;
-  cursor: pointer;
 }
 
 .about-update.error {
@@ -801,41 +1215,11 @@ kbd {
   display: none;
 }
 
-.update-actions button:not(.primary) {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.update-actions button:not(.primary):hover {
-  color: var(--text);
-  border-color: var(--text-dim);
-}
-
 .about-links {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
-}
-
-.about-links button {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.about-links button:hover {
-  color: var(--text);
-  border-color: var(--text-dim);
 }
 
 /* ── Ventana estrecha ─────────────────────────────────── */
@@ -912,7 +1296,7 @@ kbd {
 
 /* ── Visor del registro ────────────────────────────────── */
 .log-viewer {
-  margin-top: 12px;
+  margin-top: 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
@@ -935,22 +1319,13 @@ kbd {
 .log-controls input[type="search"] {
   flex: 1 1 200px;
   min-width: 0;
+  padding: 7px 9px;
+  font-size: 13px;
 }
 
-.log-controls button,
 .log-controls select {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.log-controls button:hover {
-  color: var(--text);
-  border-color: var(--text-dim);
+  padding: 7px 9px;
+  font-size: 13px;
 }
 
 /* Monoespaciada y con barra propia: son líneas largas de GStreamer y de la
@@ -968,6 +1343,10 @@ kbd {
   line-height: 1.45;
   white-space: pre;
   color: var(--text-dim);
+}
+
+.log-lines:empty {
+  display: none;
 }
 
 /* ── Cambio de panel ───────────────────────────────────── */

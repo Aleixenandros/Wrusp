@@ -19,19 +19,216 @@ use crate::config::Account;
 /// Ancho de la barra en píxeles CSS.
 pub const WIDTH: u32 = 60;
 
-/// Iniciales que se muestran en el avatar de una cuenta.
+/// ¿Se pega este carácter al anterior para formar un solo símbolo en pantalla?
+/// Marcas combinantes, selectores de variante, tonos de piel, la tecla
+/// envolvente y las etiquetas de las banderas regionales.
+fn se_pega(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn indicador_regional(c: char) -> bool {
+    matches!(c as u32, 0x1F1E6..=0x1F1FF)
+}
+
+/// El primer símbolo de `texto` tal como se ve: una letra con sus acentos, un
+/// emoji con su tono de piel, una familia unida con `ZWJ` o una bandera, y lo
+/// que queda detrás.
+///
+/// A mano y sin tablas completas de Unicode: basta para un avatar. Hasta la
+/// 0.4.26 la barra cogía el primer carácter —medio emoji compuesto— y la
+/// página de ajustes la primera unidad UTF-16, que de «😃 Trabajo» sacaba
+/// medio par suplente (A17).
+fn primer_simbolo(texto: &str) -> (&str, &str) {
+    const ZWJ: char = '\u{200D}';
+    let mut indices = texto.char_indices().peekable();
+    let Some((_, primero)) = indices.next() else {
+        return ("", "");
+    };
+    // Una bandera son dos indicadores regionales.
+    if indicador_regional(primero) {
+        if let Some((_, segundo)) = indices.peek().copied() {
+            if indicador_regional(segundo) {
+                indices.next();
+            }
+        }
+    }
+    while let Some((i, c)) = indices.peek().copied() {
+        if se_pega(c) {
+            indices.next();
+        } else if c == ZWJ {
+            // El `ZWJ` une con lo que venga detrás; solo al final, se suelta.
+            indices.next();
+            if indices.next().is_none() {
+                return (&texto[..i], "");
+            }
+        } else {
+            return texto.split_at(i);
+        }
+    }
+    (texto, "")
+}
+
+fn en_mayusculas(simbolo: &str) -> String {
+    simbolo.chars().flat_map(char::to_uppercase).collect()
+}
+
+/// Iniciales que se muestran en el avatar de una cuenta: el primer símbolo de
+/// cada una de sus dos primeras palabras. Es la única implementación: la
+/// barra nativa, la inyectada y la lista de Ajustes usan esta.
 pub fn initials(name: &str) -> String {
     let letters: String = name
         .split_whitespace()
         .take(2)
-        .filter_map(|word| word.chars().next())
-        .flat_map(|c| c.to_uppercase())
+        .map(|word| en_mayusculas(primer_simbolo(word).0))
         .collect();
     if letters.is_empty() {
         "?".into()
     } else {
         letters
     }
+}
+
+/// Las etiquetas de los avatares de una lista de cuentas: sus iniciales, y
+/// algo más cuando dos coinciden (D02). «Trabajo» y «Tienda» serían las dos
+/// «T»: pasan a «Tr» y «Ti». Si ni así se distinguen —«Juan Pérez» y «Julia
+/// Pons»—, llevan su número de orden: «JP¹» y «JP²».
+pub fn labels(names: &[&str]) -> Vec<String> {
+    const ORDEN: [&str; 9] = ["¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"];
+    let base: Vec<String> = names.iter().map(|n| initials(n)).collect();
+    let mut etiquetas = base.clone();
+    for i in 0..base.len() {
+        let grupo: Vec<usize> = (0..base.len()).filter(|j| base[*j] == base[i]).collect();
+        if grupo.len() < 2 || grupo[0] != i {
+            continue;
+        }
+        // Primer intento: dos símbolos de la primera palabra.
+        let largas: Vec<String> = grupo
+            .iter()
+            .map(|j| {
+                let palabra = names[*j].split_whitespace().next().unwrap_or_default();
+                let (uno, resto) = primer_simbolo(palabra);
+                format!("{}{}", en_mayusculas(uno), primer_simbolo(resto).0)
+            })
+            .collect();
+        let distintas = largas
+            .iter()
+            .enumerate()
+            .all(|(a, l)| !largas[..a].contains(l) && !base.contains(l));
+        for (orden, j) in grupo.iter().enumerate() {
+            etiquetas[*j] = if distintas {
+                largas[orden].clone()
+            } else {
+                match ORDEN.get(orden) {
+                    Some(n) => format!("{}{n}", base[*j]),
+                    None => format!("{}{}", base[*j], orden + 1),
+                }
+            };
+        }
+    }
+    etiquetas
+}
+
+/// Componentes de un color `#rrggbb`, o `None` si no lo es.
+fn rgb(color: &str) -> Option<[f64; 3]> {
+    if color.len() != 7 || !color.starts_with('#') || !color.is_ascii() {
+        return None;
+    }
+    let canal = |i: usize| u8::from_str_radix(&color[i..i + 2], 16).ok().map(f64::from);
+    Some([canal(1)?, canal(3)?, canal(5)?])
+}
+
+/// Luminancia relativa de un color, como la define WCAG 2.
+fn luminancia(color: &str) -> Option<f64> {
+    let lineal = |c: f64| {
+        let c = c / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [r, g, b] = rgb(color)?;
+    Some(0.2126 * lineal(r) + 0.7152 * lineal(g) + 0.0722 * lineal(b))
+}
+
+/// Contraste entre dos colores `#rrggbb` (de 1 a 21). Con uno que no se
+/// entiende, 1: no se da por legible lo que no se puede medir.
+pub fn contrast(a: &str, b: &str) -> f64 {
+    match (luminancia(a), luminancia(b)) {
+        (Some(a), Some(b)) => (a.max(b) + 0.05) / (a.min(b) + 0.05),
+        _ => 1.0,
+    }
+}
+
+/// Negro o blanco: el que mejor se lea sobre `fondo`. Los números de las
+/// insignias iban siempre en blanco, también sobre el verde de WhatsApp
+/// (contraste 2:1) o sobre un amarillo elegido por el usuario (D02).
+pub fn text_on(fondo: &str) -> &'static str {
+    if contrast("#000000", fondo) >= contrast("#ffffff", fondo) {
+        "#000000"
+    } else {
+        "#ffffff"
+    }
+}
+
+/// Color de acento de una cuenta, validado, o el verde de WhatsApp.
+pub fn accent(color: Option<&str>) -> &str {
+    match color {
+        Some(c) if rgb(c).is_some() => c,
+        _ => "#25d366",
+    }
+}
+
+/// Colores de la barra según el tema: fondo, borde, botón, texto y botón bajo
+/// el ratón. Los comparten la barra nativa y la inyectada.
+pub fn palette(dark: bool) -> [&'static str; 5] {
+    if dark {
+        ["#10151a", "#2b343d", "#1f2a30", "#e9edef", "#2b3942"]
+    } else {
+        ["#ededed", "#d8dcdb", "#ffffff", "#333333", "#f5f6f6"]
+    }
+}
+
+/// Color del texto de un botón de cuenta sin seleccionar: el de la cuenta si
+/// se lee sobre el botón (3:1, el mínimo para texto grande y en negrita), y si
+/// no, el del tema.
+pub fn button_text(color: Option<&str>, dark: bool) -> &str {
+    let [_, _, boton, texto, _] = palette(dark);
+    let acento = accent(color);
+    if contrast(acento, boton) >= 3.0 {
+        acento
+    } else {
+        texto
+    }
+}
+
+/// Nombre accesible —y texto de ayuda— del botón de una cuenta: nombre,
+/// silencio, no leídos y atajo.
+pub fn account_title(name: &str, muted: bool, unread: u32, index: usize) -> String {
+    let mut titulo = name.to_string();
+    if muted {
+        titulo.push_str(", silenciada");
+    }
+    match unread {
+        0 => {}
+        1 => titulo.push_str(", 1 mensaje sin leer"),
+        n => titulo.push_str(&format!(", {n} mensajes sin leer")),
+    }
+    if index < 9 {
+        titulo.push_str(&format!("  (Ctrl+{})", index + 1));
+    }
+    titulo
 }
 
 /// Datos de la barra. Se evalúa en la vista cada vez que cambian.
@@ -41,24 +238,36 @@ pub fn state_script(
     dark: bool,
     unread: &std::collections::HashMap<String, u32>,
 ) -> String {
+    let nombres: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
+    let etiquetas = labels(&nombres);
     let items: Vec<serde_json::Value> = accounts
         .iter()
-        .map(|acc| {
+        .zip(etiquetas)
+        .enumerate()
+        .map(|(i, (acc, etiqueta))| {
+            let n = unread.get(&acc.id).copied().unwrap_or(0);
+            let acento = accent(acc.color.as_deref());
             serde_json::json!({
                 "id": acc.id,
                 "name": acc.name,
-                "initials": initials(&acc.name),
-                "unread": unread.get(&acc.id).copied().unwrap_or(0),
-                "color": acc.color,
+                "initials": etiqueta,
+                "unread": n,
                 "muted": acc.muted,
+                // Los colores van ya resueltos: la página no decide contrastes.
+                "accent": acento,
+                "text": button_text(acc.color.as_deref(), dark),
+                "badgeText": text_on(acento),
+                "title": account_title(&acc.name, acc.muted, n, i),
             })
         })
         .collect();
+    let [fondo, borde, boton, texto, _] = palette(dark);
     let state = serde_json::json!({
         "accounts": items,
         "active": active,
         "dark": dark,
         "width": WIDTH,
+        "colors": { "bg": fondo, "border": borde, "button": boton, "text": texto },
     });
     format!("window.__wruspState = {state}; window.__wruspRender && window.__wruspRender();")
 }
@@ -120,8 +329,12 @@ pub fn runtime_script(own: &str) -> String {
   const st = () => window.__wruspState || {{ accounts: [], active: '', dark: false, width: 60 }};
 
   // ── Barra lateral ───────────────────────────────────────────
+  // Los colores llegan resueltos desde Rust (`state_script`), contraste
+  // incluido: aquí solo se pintan.
+  const col = () => st().colors || {{ bg: '#ededed', border: '#d8dcdb', button: '#ffffff', text: '#333333' }};
   function ensureStyle() {{
     const s = st();
+    const c = col();
     let style = document.getElementById('wrusp-rail-style');
     if (!style) {{
       style = document.createElement('style');
@@ -132,35 +345,51 @@ pub fn runtime_script(own: &str) -> String {
       #wrusp-rail {{
         position: fixed; top: 0; left: 0; bottom: 0; width: ${{s.width}}px;
         z-index: 2147483647;
-        background: ${{s.dark ? '#10151a' : '#ededed'}};
-        border-right: 1px solid ${{s.dark ? '#2b343d' : '#d8dcdb'}};
-        display: flex; flex-direction: column; align-items: center;
+        background: ${{c.bg}};
+        border-right: 1px solid ${{c.border}};
+        display: flex; flex-direction: column; align-items: stretch;
         gap: 8px; padding: 10px 0;
         font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-        box-sizing: border-box; overflow-y: auto; overflow-x: hidden;
+        box-sizing: border-box; overflow: hidden;
       }}
-      #wrusp-rail::-webkit-scrollbar {{ width: 0; }}
+      /* Solo se desplaza la lista de cuentas: «+» y Ajustes se quedan a la
+         vista por muchas cuentas que haya. */
+      #wrusp-rail-list {{
+        display: flex; flex-direction: column; gap: 8px;
+        flex: 0 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+        padding: 3px 0;
+      }}
+      #wrusp-rail-list::-webkit-scrollbar {{ width: 0; }}
+      .wrusp-item {{
+        position: relative; flex: 0 0 auto; display: flex; justify-content: center;
+      }}
+      /* La cuenta activa lleva una marca en el borde: se reconoce sin color. */
+      .wrusp-item.active::before {{
+        content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px;
+        border-radius: 0 3px 3px 0; background: ${{c.text}};
+      }}
       .wrusp-btn {{
         position: relative;
         width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%;
         border: 2px solid transparent; cursor: pointer; display: flex;
         align-items: center; justify-content: center;
         font-size: 14px; font-weight: 700; padding: 0;
-        background: ${{s.dark ? '#1a2129' : '#ffffff'}};
-        color: ${{s.dark ? '#e6ebe8' : '#3b4a42'}};
+        background: ${{c.button}};
+        color: ${{c.text}};
         transition: border-color .12s, transform .12s;
       }}
       .wrusp-btn:hover {{ transform: scale(1.06); }}
-      .wrusp-btn.active {{ border-color: #f46623; }}
+      .wrusp-btn:focus-visible {{ outline: 2px solid ${{c.text}}; outline-offset: 2px; }}
       .wrusp-badge {{
         position: absolute; top: -3px; right: -3px; min-width: 17px; height: 17px;
-        border-radius: 9px; background: #f46623; color: #fff;
-        font-size: 10px; line-height: 17px; font-weight: 700;
+        border-radius: 9px; border: 1px solid ${{c.bg}};
+        font-size: 10px; line-height: 15px; font-weight: 700;
         padding: 0 4px; box-sizing: border-box;
       }}
-      .wrusp-muted-dot {{
-        position: absolute; bottom: -1px; right: -1px; width: 8px; height: 8px;
-        border-radius: 50%; background: #8899a6; border: 1.5px solid ${{s.dark ? '#10151a' : '#ededed'}};
+      .wrusp-muted {{
+        position: absolute; bottom: -4px; right: -4px; width: 16px; height: 16px;
+        border-radius: 50%; background: ${{c.bg}}; color: ${{c.text}};
+        font-size: 10px; line-height: 16px; text-align: center;
       }}
       .wrusp-sep {{ flex: 1 1 auto; }}
       /* Deja hueco a la barra sin depender del maquetado de WhatsApp: si el
@@ -171,33 +400,38 @@ pub fn runtime_script(own: &str) -> String {
     `;
   }}
 
-  function button(label, title, onClick, active, badge, color, muted) {{
+  // `o`: etiqueta, título (también nombre accesible), acción y, para las
+  // cuentas, si es la activa, no leídos, silencio y colores.
+  function button(o) {{
+    const item = document.createElement('div');
+    item.className = 'wrusp-item' + (o.active ? ' active' : '');
     const b = document.createElement('button');
-    b.className = 'wrusp-btn' + (active ? ' active' : '');
-    b.textContent = label;
-    b.title = title;
-    b.addEventListener('click', onClick);
-    if (color) {{
-      if (active) {{
-        b.style.borderColor = color;
-      }} else {{
-        b.style.color = color;
-      }}
-    }}
-    if (badge) {{
+    b.className = 'wrusp-btn';
+    b.textContent = o.label;
+    b.title = o.title;
+    b.setAttribute('aria-label', o.title);
+    if (o.active) b.setAttribute('aria-current', 'true');
+    b.addEventListener('click', o.onClick);
+    if (o.active) b.style.borderColor = o.accent || col().text;
+    else if (o.text) b.style.color = o.text;
+    if (o.badge) {{
       const n = document.createElement('span');
       n.className = 'wrusp-badge';
-      n.textContent = badge > 99 ? '99+' : String(badge);
-      if (color) n.style.background = color;
+      n.setAttribute('aria-hidden', 'true');
+      n.textContent = o.badge > 99 ? '99+' : String(o.badge);
+      n.style.background = o.accent;
+      n.style.color = o.badgeText;
       b.appendChild(n);
     }}
-    if (muted) {{
+    if (o.muted) {{
       const m = document.createElement('span');
-      m.className = 'wrusp-muted-dot';
-      m.title = 'Silenciada';
+      m.className = 'wrusp-muted';
+      m.setAttribute('aria-hidden', 'true');
+      m.textContent = '🔕';
       b.appendChild(m);
     }}
-    return b;
+    item.appendChild(b);
+    return item;
   }}
 
   function render() {{
@@ -208,28 +442,117 @@ pub fn runtime_script(own: &str) -> String {
     if (!rail) {{
       rail = document.createElement('div');
       rail.id = 'wrusp-rail';
+      rail.setAttribute('role', 'navigation');
+      rail.setAttribute('aria-label', 'Cuentas de Wrusp');
       // Cuelga de <html>, no de <body>: WhatsApp reescribe el body al
       // renderizar y se llevaría la barra por delante.
       document.documentElement.appendChild(rail);
     }}
+    // La lista se repinta entera; se conserva por dónde iba el desplazamiento
+    // y, si el teclado andaba por la barra, en qué botón estaba.
+    const previa = document.getElementById('wrusp-rail-list');
+    const desplazada = previa ? previa.scrollTop : 0;
+    const eraActiva = rail.dataset.activa;
+    const enfocado = botonesDeLaBarra().indexOf(document.activeElement);
     rail.replaceChildren();
 
-    s.accounts.forEach((acc, i) => {{
-      const title = acc.name + (acc.muted ? ' (Silenciada)' : '') + (i < 9 ? '  (Ctrl+' + (i + 1) + ')' : '');
-      rail.appendChild(
-        button(acc.initials, title, () => go('switch/' + acc.id), acc.id === s.active, acc.unread, acc.color, acc.muted)
-      );
+    const lista = document.createElement('div');
+    lista.id = 'wrusp-rail-list';
+    let activa = null;
+    s.accounts.forEach((acc) => {{
+      const item = button({{
+        label: acc.initials,
+        title: acc.title || acc.name,
+        onClick: () => go('switch/' + acc.id),
+        active: acc.id === s.active,
+        badge: acc.unread,
+        muted: acc.muted,
+        accent: acc.accent,
+        text: acc.text,
+        badgeText: acc.badgeText,
+      }});
+      if (acc.id === s.active) activa = item;
+      lista.appendChild(item);
     }});
-    rail.appendChild(button('+', 'Añadir cuenta  (Ctrl+U)', () => go('add')));
+    rail.appendChild(lista);
+    rail.appendChild(button({{ label: '+', title: 'Añadir cuenta  (Ctrl+U)', onClick: () => go('add') }}));
     const sep = document.createElement('div');
     sep.className = 'wrusp-sep';
     rail.appendChild(sep);
-    rail.appendChild(
-      button('⚙', 'Ajustes  (Ctrl+P)', () => go('settings'), s.active === 'settings')
-    );
+    rail.appendChild(button({{
+      label: '⚙',
+      title: 'Ajustes  (Ctrl+P)',
+      onClick: () => go('settings'),
+      active: s.active === 'settings',
+    }}));
+
+    lista.scrollTop = desplazada;
+    // Al cambiar de cuenta —con el teclado, por ejemplo—, la activa se trae a
+    // la vista si había quedado fuera.
+    rail.dataset.activa = s.active;
+    if (activa && eraActiva !== s.active && activa.scrollIntoView) {{
+      activa.scrollIntoView({{ block: 'nearest' }});
+    }}
+    if (enfocado >= 0) {{
+      const botones = botonesDeLaBarra();
+      const destino = botones[Math.min(enfocado, botones.length - 1)];
+      if (destino) destino.focus();
+    }}
   }}
 
   window.__wruspRender = render;
+
+  // ── La barra con el teclado ─────────────────────────────────
+  // F6 lleva el foco a la barra, al botón de la vista que se está viendo;
+  // dentro, las flechas, Inicio y Fin recorren los botones, Intro abre y
+  // Escape —o F6 otra vez— devuelve el foco a donde estaba. Es lo mismo que
+  // hace la barra nativa (`rail_gtk`), que recibe la orden `rail`.
+  function botonesDeLaBarra() {{
+    const rail = document.getElementById('wrusp-rail');
+    return rail ? Array.from(rail.querySelectorAll('.wrusp-btn')) : [];
+  }}
+  let antesDeLaBarra = null;
+  // El motor trae a la vista lo que recibe el foco, pero un momento después;
+  // aquí se hace en el acto, para que la lista no vaya por detrás del teclado.
+  function llevarFoco(boton) {{
+    boton.focus();
+    if (boton.scrollIntoView) boton.scrollIntoView({{ block: 'nearest' }});
+  }}
+  function enLaBarra() {{
+    return botonesDeLaBarra().includes(document.activeElement);
+  }}
+  function entrarEnLaBarra() {{
+    const botones = botonesDeLaBarra();
+    const destino = botones.find((b) => b.getAttribute('aria-current') === 'true') || botones[0];
+    if (!destino) return;
+    antesDeLaBarra = document.activeElement;
+    llevarFoco(destino);
+  }}
+  function salirDeLaBarra() {{
+    const vuelta = antesDeLaBarra;
+    antesDeLaBarra = null;
+    if (vuelta && vuelta.isConnected && vuelta.focus) vuelta.focus();
+    else if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }}
+  // Devuelve si la tecla era de la barra y ya está atendida.
+  function teclaEnLaBarra(ev) {{
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+    const botones = botonesDeLaBarra();
+    const aqui = botones.indexOf(document.activeElement);
+    if (aqui < 0) return false;
+    const ultimo = botones.length - 1;
+    let destino;
+    switch (ev.key) {{
+      case 'ArrowUp': destino = aqui === 0 ? ultimo : aqui - 1; break;
+      case 'ArrowDown': destino = aqui === ultimo ? 0 : aqui + 1; break;
+      case 'Home': destino = 0; break;
+      case 'End': destino = ultimo; break;
+      case 'Escape': salirDeLaBarra(); return true;
+      default: return false;
+    }}
+    llevarFoco(botones[destino]);
+    return true;
+  }}
 
   // Este script corre ANTES de que exista el documento: en ese instante no hay
   // ni <html>, así que pintar aquí lanzaba un TypeError. Costó verlo, porque la
@@ -325,6 +648,19 @@ pub fn runtime_script(own: &str) -> String {
   }};
   addEventListener('keydown', (ev) => {{
     if (ev.key === 'F5') {{ ev.preventDefault(); location.reload(); return; }}
+    if (ev.key === 'F6' && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {{
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (!barraEnPagina) go('rail');
+      else if (enLaBarra()) salirDeLaBarra();
+      else entrarEnLaBarra();
+      return;
+    }}
+    if (barraEnPagina && teclaEnLaBarra(ev)) {{
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
+    }}
     if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.isComposing) return;
 
     if (ev.key === 'Tab' || ev.key === 'PageDown' || ev.key === 'PageUp') {{
@@ -434,4 +770,84 @@ pub fn runtime_script(own: &str) -> String {
 }})();"#,
         own = own
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{account_title, button_text, contrast, initials, labels, text_on};
+
+    #[test]
+    fn las_iniciales_no_parten_un_emoji() {
+        assert_eq!(initials("😃 Trabajo"), "😃T");
+        assert_eq!(initials("trabajo"), "T");
+        assert_eq!(initials("mi casa nueva"), "MC");
+        assert_eq!(initials("   "), "?");
+        assert_eq!(initials("ñandú"), "Ñ");
+        // Una familia unida con ZWJ, una bandera y un tono de piel son un
+        // solo símbolo cada uno.
+        assert_eq!(initials("👨‍👩‍👧 Familia"), "👨‍👩‍👧F");
+        assert_eq!(initials("🇪🇸 España"), "🇪🇸E");
+        assert_eq!(initials("👍🏽 ok"), "👍🏽O");
+        // Una letra con su acento combinante, y una tecla.
+        assert_eq!(initials("e\u{301}xito"), "E\u{301}");
+        assert_eq!(initials("1\u{FE0F}\u{20E3} uno"), "1\u{FE0F}\u{20E3}U");
+        // Un ZWJ suelto al final no se lleva nada por delante.
+        assert_eq!(initials("a\u{200D}"), "A");
+    }
+
+    #[test]
+    fn dos_cuentas_con_las_mismas_iniciales_se_distinguen() {
+        assert_eq!(labels(&["Trabajo", "Tienda", "Casa"]), ["Tr", "Ti", "C"]);
+        // Ni con dos letras: llevan su número de orden.
+        assert_eq!(
+            labels(&["Juan Pérez", "Julia Pons", "Otra"]),
+            ["JP¹", "JP²", "O"]
+        );
+        // «Tr» ya es de otra: no se le da a nadie más.
+        assert_eq!(labels(&["T R", "Trabajo", "Tren"]), ["TR", "T¹", "T²"]);
+        assert_eq!(labels(&["Personal", "Trabajo"]), ["P", "T"]);
+        assert!(labels(&[]).is_empty());
+    }
+
+    #[test]
+    fn el_numero_de_la_insignia_se_lee_sobre_cualquier_color() {
+        // Blanco sobre el verde de WhatsApp no llega a 2:1; negro pasa de 10.
+        assert!(contrast("#ffffff", "#25d366") < 2.1);
+        assert_eq!(text_on("#25d366"), "#000000");
+        assert_eq!(text_on("#ffe600"), "#000000");
+        assert_eq!(text_on("#1a237e"), "#ffffff");
+        for fondo in ["#25d366", "#ffe600", "#1a237e", "#d32f2f", "#808080"] {
+            assert!(
+                contrast(text_on(fondo), fondo) >= 4.5,
+                "poco contraste sobre {fondo}"
+            );
+        }
+        assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 0.01);
+        // Lo que no es un color no se da por legible.
+        assert_eq!(contrast("rojo", "#ffffff"), 1.0);
+        assert_eq!(contrast("#ñññññ", "#ffffff"), 1.0);
+    }
+
+    #[test]
+    fn el_color_de_la_cuenta_solo_va_en_las_iniciales_si_se_lee() {
+        // Amarillo sobre el botón blanco del tema claro no se lee: va el texto
+        // del tema. Sobre el botón oscuro, sí.
+        assert_eq!(button_text(Some("#ffe600"), false), "#333333");
+        assert_eq!(button_text(Some("#ffe600"), true), "#ffe600");
+        assert_eq!(button_text(Some("#1a237e"), false), "#1a237e");
+        assert_eq!(button_text(None, true), "#25d366");
+    }
+
+    #[test]
+    fn el_nombre_accesible_dice_silencio_y_no_leidos() {
+        assert_eq!(account_title("Trabajo", false, 0, 0), "Trabajo  (Ctrl+1)");
+        assert_eq!(
+            account_title("Trabajo", true, 3, 1),
+            "Trabajo, silenciada, 3 mensajes sin leer  (Ctrl+2)"
+        );
+        assert_eq!(
+            account_title("Casa", false, 1, 11),
+            "Casa, 1 mensaje sin leer"
+        );
+    }
 }

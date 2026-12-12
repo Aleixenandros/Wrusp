@@ -39,6 +39,17 @@ pub fn effective_dir(configured: &str) -> PathBuf {
     }
 }
 
+/// La carpeta en la que escribe esta ejecución. Se fija al arrancar y no
+/// cambia: si el usuario elige otra en ajustes, esa es la **pendiente** y no
+/// se usa hasta reiniciar (A15). Todo lo que enseña o abre el registro —el
+/// visor, su tamaño, «Abrir», los medios de diagnóstico— mira aquí, que es
+/// donde están los ficheros de verdad.
+static ACTIVE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn active_dir() -> PathBuf {
+    ACTIVE_DIR.get().cloned().unwrap_or_else(default_dir)
+}
+
 /// Redirige stdout y stderr al fichero de registro. Se llama lo primero de
 /// todo: lo que arranque después (webviews incluidos) hereda los descriptores.
 pub fn init() {
@@ -46,6 +57,7 @@ pub fn init() {
         .map(|cfg| cfg.log_dir)
         .unwrap_or_default();
     let dir = effective_dir(&configured);
+    let _ = ACTIVE_DIR.set(dir.clone());
     if fs::create_dir_all(&dir).is_err() {
         return; // sin carpeta no hay registro; la app funciona igual
     }
@@ -309,6 +321,54 @@ pub(crate) fn hora_minutos(t: std::time::SystemTime) -> String {
     format!("{:02}:{:02} UTC", resto / 3600, resto % 3600 / 60)
 }
 
+/// Fecha y hora local «AAAA-MM-DD HH:MM» de un instante (la de la copia de
+/// seguridad y la de los medios de diagnóstico en ajustes).
+pub(crate) fn fecha_local(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    unsafe {
+        let instante = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&instante, &mut tm).is_null() {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min
+            );
+        }
+    }
+    let _ = secs;
+    fecha_utc()[..16].to_string()
+}
+
+/// Día de la semana (0 = lunes … 6 = domingo) y minuto del día, en hora
+/// local: lo que hace falta para saber si se está en una franja de silencio.
+pub(crate) fn ahora_local() -> (u8, u16) {
+    #[cfg(unix)]
+    unsafe {
+        let ahora = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&ahora, &mut tm).is_null() {
+            // `tm_wday` cuenta desde el domingo.
+            let dia = ((tm.tm_wday + 6) % 7) as u8;
+            return (dia, (tm.tm_hour * 60 + tm.tm_min) as u16);
+        }
+    }
+    // Sin hora local, la UTC: el 1 de enero de 1970 fue jueves.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dia = ((secs / 86400 + 3) % 7) as u8;
+    (dia, ((secs % 86400) / 60) as u16)
+}
+
 /// La próxima vez que den las `hora` en punto, en hora local.
 pub(crate) fn proxima_hora(hora: i32) -> std::time::SystemTime {
     #[cfg(unix)]
@@ -534,6 +594,16 @@ mod tests {
         );
         #[cfg(unix)]
         assert_eq!(super::hora_minutos(ocho), "08:00");
+    }
+
+    #[test]
+    fn la_fecha_local_y_el_dia_de_la_semana_tienen_sentido() {
+        let f = super::fecha_local(std::time::SystemTime::now());
+        assert_eq!(f.len(), "2026-12-12 09:30".len(), "{f}");
+        assert_eq!(f.as_bytes()[4], b'-');
+        assert_eq!(f.as_bytes()[13], b':');
+        let (dia, minuto) = super::ahora_local();
+        assert!(dia < 7 && minuto < 1440);
     }
 
     #[test]

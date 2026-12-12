@@ -43,16 +43,90 @@ pub struct ActiveView(pub Mutex<String>);
 /// Mensajes sin leer por cuenta, según el título de WhatsApp Web.
 pub struct Unread(pub Mutex<std::collections::HashMap<String, u32>>);
 
-/// Destino que se eligió para cada descarga en curso, por su dirección: al
-/// terminar hace falta aunque wry no lo diga (ver `on_download`).
-static DESCARGAS_EN_CURSO: std::sync::LazyLock<
-    Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
-> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+/// En qué está la vista de una cuenta (F01). Sin esto, en Ajustes una cuenta
+/// que no se había abierto en esta sesión era indistinguible de una abierta
+/// sin mensajes nuevos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewState {
+    /// Sin vista: no se ha abierto en esta sesión (o se cerró).
+    Closed,
+    /// Con vista, cargando WhatsApp.
+    Loading,
+    /// Cargada.
+    Open,
+    /// No se pudo crear la vista o la página no cargó.
+    Error,
+}
+
+/// Estado de la vista de cada cuenta, con el motivo si es un error. La que no
+/// está, está sin abrir.
+pub struct Views(pub Mutex<std::collections::HashMap<String, (ViewState, String)>>);
+
+/// Estado de la vista de una cuenta y, si falló, por qué.
+pub fn view_state(app: &AppHandle, account_id: &str) -> (ViewState, String) {
+    app.try_state::<Views>()
+        .and_then(|v| v.0.lock().unwrap().get(account_id).cloned())
+        .unwrap_or((ViewState::Closed, String::new()))
+}
+
+/// Anota el estado de una vista y, si cambia, avisa a la página de ajustes.
+fn set_view_state(app: &AppHandle, account_id: &str, state: ViewState, error: &str) {
+    let Some(views) = app.try_state::<Views>() else {
+        return;
+    };
+    let nuevo = (state, error.to_string());
+    {
+        let mut views = views.0.lock().unwrap();
+        if state == ViewState::Closed {
+            if views.remove(account_id).is_none() {
+                return;
+            }
+        } else if views.insert(account_id.to_string(), nuevo.clone()) == Some(nuevo) {
+            return;
+        }
+    }
+    notify_settings(app);
+}
+
+/// La página terminó de cargar. Si la carga había fallado, el motor enseña su
+/// página de error y también «termina»: eso no es estar abierta.
+fn view_loaded(app: &AppHandle, account_id: &str) {
+    if view_state(app, account_id).0 == ViewState::Error {
+        return;
+    }
+    set_view_state(app, account_id, ViewState::Open, "");
+    static PRIMERA: std::sync::Once = std::sync::Once::new();
+    PRIMERA.call_once(|| {
+        if let Some(inicio) = ARRANQUE.get() {
+            eprintln!(
+                "wrusp: primera vista utilizable a los {} ms de crear la ventana",
+                inicio.elapsed().as_millis()
+            );
+        }
+    });
+}
+
+/// Cuándo se creó la ventana, para medir lo que tarda la primera vista (F01).
+static ARRANQUE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Le dice a la página de ajustes, si está abierta, que las cuentas o su
+/// estado han cambiado, para que vuelva a pedir la lista.
+pub fn notify_settings(app: &AppHandle) {
+    if let Some(view) = app.get_webview(SETTINGS_VIEW) {
+        let _ = view.eval("window.__wruspCuentasCambian && window.__wruspCuentasCambian()");
+    }
+}
 
 /// Límites del zoom, para no dejar la vista inservible.
-const ZOOM_MIN: f64 = 0.5;
-const ZOOM_MAX: f64 = 2.5;
+pub(crate) const ZOOM_MIN: f64 = 0.5;
+pub(crate) const ZOOM_MAX: f64 = 2.5;
 const ZOOM_STEP: f64 = 0.1;
+
+/// Lo que se espera entre una cuenta y la siguiente al conectar las marcadas
+/// para abrirse al iniciar: cada una arranca un proceso web y carga WhatsApp
+/// entero, y todas a la vez es justo el pico que se quiere evitar.
+const STAGGER: std::time::Duration = std::time::Duration::from_millis(2500);
 
 pub fn view_label(account_id: &str) -> String {
     format!("account-{account_id}")
@@ -186,6 +260,12 @@ fn handle_command(app: &AppHandle, origin: &str, url: &tauri::Url) {
             }
             "quit" => app.exit(0),
             "zoom" => apply_zoom_step(&app, arg),
+            // F6: el foco del teclado pasa a la barra de cuentas. Con la barra
+            // inyectada lo resuelve la propia página y esta orden no llega.
+            "rail" => {
+                #[cfg(target_os = "linux")]
+                crate::rail_gtk::enfocar(&app);
+            }
             // La página cuenta cómo le ha ido una entrega de ficheros: es la
             // única que ve si WhatsApp la acepta, y sin esto el fallo no dejaba
             // rastro ninguno (ver `filedrop`).
@@ -214,7 +294,8 @@ fn handle_command(app: &AppHandle, origin: &str, url: &tauri::Url) {
                 }
             }
             // Un medio que falló y que la página ofrece volcar a disco (solo
-            // con `WRUSP_GUARDAR_MEDIOS_FALLIDOS`, ver `diagnostico`). Se lee
+            // con el interruptor de ajustes o `WRUSP_GUARDAR_MEDIOS_FALLIDOS`,
+            // y con plaza en el cupo de la sesión: ver `diagnostico`). Se lee
             // de la vista que lo ofrece, que es la que lo tiene.
             "medio-fallido" => crate::diagnostico::guardar_medio_fallido(&app, &origin, arg),
             // `unread/<id>/<n>`: lo emite el observador del título. El id
@@ -353,6 +434,14 @@ pub fn start_geometry_writer(app: &AppHandle) {
                 std::thread::sleep(espera);
                 continue;
             };
+            // Con `config.json` ilegible y sin resolver no se guarda nada: este
+            // hilo era el que, sin que nadie tocara nada, escribía una
+            // configuración vacía encima de la que no se había podido leer
+            // (A01). La geometría de esta sesión se pierde, que es lo de menos.
+            if crate::config::writes_blocked(&app) {
+                std::thread::sleep(espera);
+                continue;
+            }
             // Primera vez que la ventana se queda quieta en esta sesión: ya
             // se puede medir cuánto añade el motor a lo que se le pidió.
             if let Some((pedido_w, pedido_h)) = estado.pedido.lock().unwrap().take() {
@@ -445,8 +534,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     *app.state::<PendingGeometry>().pedido.lock().unwrap() = pedido;
     start_geometry_writer(app);
 
+    let _ = ARRANQUE.set(std::time::Instant::now());
     app.manage(ActiveView(Mutex::new(SETTINGS_VIEW.to_string())));
     app.manage(Unread(Mutex::new(std::collections::HashMap::new())));
+    app.manage(Views(Mutex::new(std::collections::HashMap::new())));
     app.manage(SettingsGeneration(std::sync::atomic::AtomicU64::new(0)));
 
     // La barra lateral, fuera de las páginas (ADR-052). Si no se puede, las
@@ -462,23 +553,82 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     // pantalla de ajustes es justo lo que hace falta para crear la primera.
     // Con cuentas, la vista de ajustes ni se crea hasta que alguien la abra
     // (ver `create_settings_view`).
-    let primera = {
+    let (primera, marcadas) = {
         let state = app.state::<ConfigState>();
         let cfg = state.0.lock().unwrap();
-        cfg.accounts.first().map(|a| a.id.clone())
+        (
+            cfg.accounts.first().map(|a| a.id.clone()),
+            accounts_to_open_at_start(&cfg.accounts),
+        )
     };
-    match primera {
-        Some(id) => show_account(app, &id)?,
-        None => {
-            create_settings_view(app)?;
-            // El estado va después de crear la vista: el script de arranque
-            // solo trae la maquinaria, y los datos llegan por `eval`.
-            refresh_rails(app);
-        }
+    // Con la configuración sin resolver (A01) se va derecho a Ajustes, que es
+    // donde se resuelve.
+    let abierta = match primera.filter(|_| !crate::config::writes_blocked(app)) {
+        Some(id) => match show_account(app, &id) {
+            Ok(()) => true,
+            // Que la primera cuenta no abra no impide arrancar: sin ventana
+            // no habría ni dónde leer por qué.
+            Err(err) => {
+                eprintln!("wrusp: la primera cuenta no se pudo abrir: {err}");
+                false
+            }
+        },
+        None => false,
+    };
+    if !abierta {
+        show_settings(app);
     }
+    open_in_background(app, marcadas);
     #[cfg(debug_assertions)]
     test_settings_lifecycle(app);
     Ok(())
+}
+
+/// Las cuentas que se conectan solas al iniciar, además de la primera (F01).
+/// La primera no entra: es la que se enseña, y se abre siempre.
+fn accounts_to_open_at_start(accounts: &[Account]) -> Vec<String> {
+    accounts
+        .iter()
+        .skip(1)
+        .filter(|a| a.open_at_start)
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+/// Abre de una en una, sin enseñarlas, las vistas de estas cuentas.
+fn open_in_background(app: &AppHandle, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for id in ids {
+            std::thread::sleep(STAGGER);
+            let (handle, cuenta) = (app.clone(), id.clone());
+            let _ = app.run_on_main_thread(move || {
+                match ensure_account_view(&handle, &cuenta) {
+                    Ok(true) => eprintln!("wrusp: cuenta conectada en segundo plano"),
+                    Ok(false) => {}
+                    Err(err) => {
+                        eprintln!("wrusp: una cuenta no se pudo conectar al iniciar: {err}")
+                    }
+                }
+                settle_visibility(&handle);
+            });
+        }
+    });
+}
+
+/// Deja visible solo la vista activa, ahora y un instante después: una vista
+/// recién creada aparece visible por su cuenta al terminar de montarse.
+fn settle_visibility(app: &AppHandle) {
+    apply_visibility(app);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || apply_visibility(&app));
+    });
 }
 
 /// Cuántas veces se ha abierto la vista de ajustes. El cierre diferido de la
@@ -698,17 +848,22 @@ fn notification_is_redundant(window_focused: bool, active_account: &str, account
 /// El título que manda WhatsApp Web es el nombre del contacto y el cuerpo, el
 /// mensaje. No se avisa de la cuenta que estás mirando: ya la tienes delante.
 fn notify(app: &AppHandle, account_id: &str, title: &str, body: &str) {
-    let (enabled, privacy, accounts) = {
+    let (enabled, detail, accounts, franja) = {
         let state = app.state::<ConfigState>();
         let cfg = state.0.lock().unwrap();
         (
             cfg.notifications,
-            cfg.notification_privacy,
+            cfg.detail(),
             cfg.accounts.clone(),
+            crate::prefs::quiet_now(&cfg, account_id),
         )
     };
     if !enabled {
         eprintln!("wrusp: notificación descartada: están desactivadas en ajustes");
+        return;
+    }
+    if let Some(hasta) = franja {
+        eprintln!("wrusp: notificación descartada: franja de silencio hasta {hasta}");
         return;
     }
     if let Some(hasta) = crate::tray::no_molestar() {
@@ -741,22 +896,43 @@ fn notify(app: &AppHandle, account_id: &str, title: &str, body: &str) {
     }
 
     // Con varias cuentas conviene saber a cuál llega.
-    let title = match accounts.iter().find(|a| a.id == account_id) {
-        Some(account) if accounts.len() > 1 => format!("{title} · {}", account.name),
-        _ => title.to_string(),
-    };
-
-    let body_text = if privacy {
-        "Nuevo mensaje".to_string()
-    } else {
-        body.to_string()
-    };
+    let cuenta = accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .filter(|_| accounts.len() > 1)
+        .map(|a| a.name.as_str());
+    let (title, body_text) = notification_text(detail, title, body, cuenta);
 
     // El módulo conserva una sola conexión D-Bus y atiende su propia cola fuera
     // del hilo de GTK. Además de no congelar la interfaz si el servidor tarda,
     // esto es imprescindible en GNOME: liga la fuente del aviso al emisor y la
     // destruye en cuanto desaparece su nombre D-Bus.
     crate::notifications::show(account_id.to_string(), title, body_text);
+}
+
+/// Lo que enseña un aviso según lo que el usuario haya pedido ocultar (F02).
+///
+/// Con «solo Wrusp» no sale ni el remitente ni la cuenta: hasta la 0.4.26 el
+/// modo privado cambiaba el texto del mensaje y dejaba a la vista quién
+/// escribía y a qué cuenta. El aviso sigue sabiendo de qué cuenta es —al
+/// pulsarlo se abre esa—, pero no lo dice.
+fn notification_text(
+    detail: crate::config::NotificationDetail,
+    title: &str,
+    body: &str,
+    cuenta: Option<&str>,
+) -> (String, String) {
+    use crate::config::NotificationDetail;
+    const NUEVO: &str = "Nuevo mensaje";
+    let con_cuenta = || match cuenta {
+        Some(nombre) => format!("{title} · {nombre}"),
+        None => title.to_string(),
+    };
+    match detail {
+        NotificationDetail::All => (con_cuenta(), body.to_string()),
+        NotificationDetail::HideMessage => (con_cuenta(), NUEVO.to_string()),
+        NotificationDetail::AppOnly => ("Wrusp".to_string(), NUEVO.to_string()),
+    }
 }
 
 /// Registra los no leídos de una cuenta y refresca bandeja, título y barra.
@@ -815,27 +991,17 @@ fn sum_unread(
     })
 }
 
-/// Escribe el total de no leídos en el título de la ventana y en el tooltip de
-/// la bandeja, con el desglose por cuenta.
-fn refresh_unread_indicators(app: &AppHandle) {
-    let accounts = {
-        let cfg = app.state::<ConfigState>();
-        let cfg = cfg.0.lock().unwrap();
-        cfg.accounts.clone()
+/// Título de la ventana y texto de la bandeja para estos no leídos.
+fn unread_texts(
+    accounts: &[crate::config::Account],
+    unread: &std::collections::HashMap<String, u32>,
+) -> (String, String) {
+    let total = sum_unread(accounts, unread);
+    let title = if total > 0 {
+        format!("({total}) Wrusp")
+    } else {
+        "Wrusp".to_string()
     };
-    let unread = app.state::<Unread>().0.lock().unwrap().clone();
-
-    let total = sum_unread(&accounts, &unread);
-
-    if let Some(window) = app.get_window(MAIN_WINDOW) {
-        let title = if total > 0 {
-            format!("({total}) Wrusp")
-        } else {
-            "Wrusp".to_string()
-        };
-        let _ = window.set_title(&title);
-    }
-
     let detail: Vec<String> = accounts
         .iter()
         .filter_map(|a| {
@@ -848,10 +1014,91 @@ fn refresh_unread_indicators(app: &AppHandle) {
     } else {
         format!("Wrusp — {}", detail.join(" · "))
     };
+    (title, tooltip)
+}
+
+/// Escribe el total de no leídos en el título de la ventana y en el tooltip de
+/// la bandeja, con el desglose por cuenta.
+fn refresh_unread_indicators(app: &AppHandle) {
+    let accounts = {
+        let cfg = app.state::<ConfigState>();
+        let cfg = cfg.0.lock().unwrap();
+        cfg.accounts.clone()
+    };
+    let unread = app.state::<Unread>().0.lock().unwrap().clone();
+    let (title, tooltip) = unread_texts(&accounts, &unread);
+
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        let _ = window.set_title(&title);
+    }
     if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
         let _ = tray.set_tooltip(Some(&tooltip));
     }
     crate::tray::refresh_counts(app);
+}
+
+/// Quita del mapa de no leídos lo que no sea de una cuenta que exista.
+fn prune_unread(
+    accounts: &[crate::config::Account],
+    unread: &mut std::collections::HashMap<String, u32>,
+) {
+    unread.retain(|id, _| accounts.iter().any(|a| &a.id == id));
+}
+
+/// Las cuentas han cambiado (alta, baja, nombre, color, silencio, orden): se
+/// pone al día **todo** lo que las enseña. Hasta la 0.4.26 cada orden
+/// refrescaba lo que se acordaba —el menú y la barra— y el título de la
+/// ventana, el texto de la bandeja y la insignia del icono se quedaban con la
+/// cuenta borrada o con el nombre viejo hasta que llegaba otro mensaje (A10).
+pub fn accounts_changed(app: &AppHandle) {
+    let accounts = app
+        .state::<ConfigState>()
+        .0
+        .lock()
+        .unwrap()
+        .accounts
+        .clone();
+    prune_unread(&accounts, &mut app.state::<Unread>().0.lock().unwrap());
+    if let Some(views) = app.try_state::<Views>() {
+        views
+            .0
+            .lock()
+            .unwrap()
+            .retain(|id, _| accounts.iter().any(|a| &a.id == id));
+    }
+    crate::tray::rebuild_menu(app);
+    refresh_unread_indicators(app);
+    crate::icon::apply(app);
+    refresh_rails(app);
+    notify_settings(app);
+}
+
+/// La configuración entera ha cambiado de golpe: se recuperó la copia, se
+/// importaron preferencias o se empezó de cero. Cierra las vistas de las
+/// cuentas que ya no existen y repinta todo con lo nuevo.
+pub fn config_replaced(app: &AppHandle) {
+    let ids: Vec<String> = {
+        let cfg = app.state::<ConfigState>();
+        let cfg = cfg.0.lock().unwrap();
+        cfg.accounts.iter().map(|a| a.id.clone()).collect()
+    };
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        for view in window.webviews() {
+            let huerfana = view
+                .label()
+                .strip_prefix("account-")
+                .is_some_and(|id| !ids.iter().any(|i| i == id));
+            if huerfana {
+                let _ = view.close();
+            }
+        }
+    }
+    let activa = app.state::<ActiveView>().0.lock().unwrap().clone();
+    if activa != SETTINGS_VIEW && !ids.contains(&activa) {
+        show_settings(app);
+    }
+    theme::apply_theme(app);
+    accounts_changed(app);
 }
 
 /// Etiqueta de la vista que debería verse ahora mismo.
@@ -876,6 +1123,16 @@ pub fn apply_visibility(app: &AppHandle) {
         } else {
             view.hide()
         };
+    }
+}
+
+/// Da el foco del teclado a la vista que se está viendo. Al cambiar de vista
+/// la anterior se oculta y GTK deja la ventana sin foco: la siguiente tecla
+/// —un atajo, casi siempre— no llegaba a ninguna página. También es por donde
+/// se vuelve al chat desde la barra de cuentas.
+pub fn focus_active_view(app: &AppHandle) {
+    if let Some(view) = app.get_webview(&active_view_label(app)) {
+        let _ = view.set_focus();
     }
 }
 
@@ -915,6 +1172,7 @@ pub fn show_settings(app: &AppHandle) {
     *app.state::<ActiveView>().0.lock().unwrap() = SETTINGS_VIEW.to_string();
     focus_window(app);
     apply_visibility(app);
+    focus_active_view(app);
     if nueva {
         // Como las cuentas: una vista recién creada aparece visible por su
         // cuenta un instante después, y hay que recolocar la visibilidad.
@@ -928,52 +1186,105 @@ pub fn show_settings(app: &AppHandle) {
     refresh_rails(app);
 }
 
-/// Muestra la cuenta indicada, creando su webview la primera vez.
-pub fn show_account(app: &AppHandle, account_id: &str) -> tauri::Result<()> {
+/// Crea la vista de una cuenta si no existe, sin enseñarla. Devuelve si la ha
+/// creado. Si no se puede, la cuenta queda en estado de error con el motivo,
+/// que es lo que enseña Ajustes junto a «Reintentar» (A11).
+pub fn ensure_account_view(app: &AppHandle, account_id: &str) -> Result<bool, String> {
     let account = {
         let state = app.state::<ConfigState>();
         let cfg = state.0.lock().unwrap();
         cfg.accounts.iter().find(|a| a.id == account_id).cloned()
     };
     let Some(account) = account else {
-        return Ok(()); // cuenta borrada entre el clic y ahora
+        return Err("Cuenta no encontrada".into());
     };
-
-    let label = view_label(&account.id);
-    if app.get_webview(&label).is_none() {
-        create_account_view(app, &account)?;
+    if app.get_webview(&view_label(&account.id)).is_some() {
+        return Ok(false);
     }
-    if app.get_webview(&label).is_some() {
-        let antes = std::mem::replace(
-            &mut *app.state::<ActiveView>().0.lock().unwrap(),
-            account.id.clone(),
-        );
-        // Se sale de los ajustes: su vista se cierra si no se vuelve pronto.
-        if antes == SETTINGS_VIEW && app.get_webview(SETTINGS_VIEW).is_some() {
-            close_settings_later(app);
+    match create_account_view(app, &account) {
+        Ok(()) => {
+            set_view_state(app, &account.id, ViewState::Loading, "");
+            Ok(true)
+        }
+        Err(err) => {
+            eprintln!("wrusp: no se pudo crear la vista de una cuenta: {err}");
+            set_view_state(app, &account.id, ViewState::Error, &err);
+            Err(err)
         }
     }
+}
+
+/// Muestra la cuenta indicada, creando su webview la primera vez.
+pub fn show_account(app: &AppHandle, account_id: &str) -> Result<(), String> {
+    let existe = app
+        .state::<ConfigState>()
+        .0
+        .lock()
+        .unwrap()
+        .accounts
+        .iter()
+        .any(|a| a.id == account_id);
+    if !existe {
+        return Ok(()); // cuenta borrada entre el clic y ahora
+    }
+    ensure_account_view(app, account_id)?;
+
+    let antes = std::mem::replace(
+        &mut *app.state::<ActiveView>().0.lock().unwrap(),
+        account_id.to_string(),
+    );
+    // Se sale de los ajustes: su vista se cierra si no se vuelve pronto.
+    if antes == SETTINGS_VIEW && app.get_webview(SETTINGS_VIEW).is_some() {
+        close_settings_later(app);
+    }
     focus_window(app);
-    apply_visibility(app);
     // Una vista recién creada aparece visible por su cuenta un instante
     // después, así que se recoloca la visibilidad cuando ya está montada.
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let app = handle.clone();
-        let _ = handle.run_on_main_thread(move || apply_visibility(&app));
-    });
+    settle_visibility(app);
+    focus_active_view(app);
     refresh_rails(app);
     Ok(())
 }
 
-fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> {
-    let Some(window) = app.get_window(MAIN_WINDOW) else {
+/// Vuelve a cargar WhatsApp en la vista de una cuenta: el «Reintentar» de una
+/// que se quedó en error.
+pub fn reload_account(app: &AppHandle, account_id: &str) -> Result<(), String> {
+    if ensure_account_view(app, account_id)? {
+        settle_visibility(app);
         return Ok(());
+    }
+    let Some(view) = app.get_webview(&view_label(account_id)) else {
+        return Err("La vista de la cuenta no existe".into());
+    };
+    set_view_state(app, account_id, ViewState::Loading, "");
+    view.navigate(account_url())
+        .map_err(|e| format!("No se pudo recargar la cuenta: {e}"))
+}
+
+/// Arnés de pruebas: `WRUSP_TEST_FALLO_VISTA=N` hace fallar las N primeras
+/// creaciones de vista, para comprobar sin manos que una cuenta que no abre
+/// se queda creada, en error y con reintento (A11). Nunca en release.
+#[cfg(debug_assertions)]
+fn fallo_de_prueba() -> Option<String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static HECHOS: AtomicU32 = AtomicU32::new(0);
+    let pedidos: u32 = std::env::var("WRUSP_TEST_FALLO_VISTA").ok()?.parse().ok()?;
+    (HECHOS.fetch_add(1, Ordering::Relaxed) < pedidos)
+        .then(|| "fallo simulado por WRUSP_TEST_FALLO_VISTA".to_string())
+}
+
+fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if let Some(fallo) = fallo_de_prueba() {
+        return Err(fallo);
+    }
+    let Some(window) = app.get_window(MAIN_WINDOW) else {
+        return Err("No hay ventana en la que abrir la cuenta".into());
     };
     let size = window
-        .inner_size()?
-        .to_logical::<f64>(window.scale_factor()?);
+        .inner_size()
+        .and_then(|s| Ok(s.to_logical::<f64>(window.scale_factor()?)))
+        .map_err(|e| format!("No se pudo medir la ventana: {e}"))?;
     let mode = app.state::<ConfigState>().0.lock().unwrap().theme;
     let handle = app.clone();
 
@@ -1015,7 +1326,9 @@ fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> 
         .initialization_script(aislado(crate::filedrop::SCRIPT.to_owned()))
         .initialization_script(aislado(crate::clipboard::SCRIPT.to_owned()))
         // Cada descarga pregunta dónde guardarse; la carpeta configurada en
-        // ajustes es el punto de partida del diálogo.
+        // ajustes es el punto de partida del diálogo. El motor no escribe en
+        // el destino, sino en un temporal propio de la operación, que solo
+        // pasa a su sitio cuando la descarga ha terminado bien (`downloads`).
         .on_download(|webview, event| {
             let (url, destination) = match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => (url, destination),
@@ -1029,36 +1342,43 @@ fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> 
                         .0
                         .lock()
                         .unwrap()
-                        .notifications;
-                    let apuntada = DESCARGAS_EN_CURSO.lock().unwrap().remove(url.as_str());
-                    // wry guarda «ha fallado» una sola vez por contexto y no lo
-                    // reinicia: tras una descarga cancelada o fallida, todas
-                    // las siguientes de esa cuenta llegan como fallidas y sin
-                    // ruta aunque se guarden bien (medido). Así que, si dice
-                    // que falló, se mira el fichero: vacío es que no llegó.
-                    let tamano = |ruta: &std::path::PathBuf| {
-                        std::fs::metadata(ruta)
-                            .ok()
-                            .filter(|m| m.is_file())
-                            .map(|m| m.len())
-                    };
-                    let ruta = path
-                        .filter(|_| success)
-                        .or_else(|| apuntada.clone().filter(|r| tamano(r).unwrap_or(0) > 0));
-                    match ruta {
-                        Some(ruta) => {
+                        .notifications
+                        && crate::tray::no_molestar().is_none();
+                    match crate::downloads::terminar(
+                        webview.label(),
+                        url.as_str(),
+                        path.as_deref(),
+                        success,
+                    ) {
+                        crate::downloads::Final::Completa(ruta) => {
                             eprintln!("wrusp: descarga terminada: {}", ruta.display());
-                            if avisos && crate::tray::no_molestar().is_none() {
+                            if avisos {
                                 crate::notifications::show_download(ruta);
                             }
                         }
-                        None => {
-                            // WebKit deja un fichero vacío en la ruta, que era
-                            // nueva (`unique_path`): no se queda en Descargas.
-                            if let Some(vacio) = apuntada.filter(|r| tamano(r) == Some(0)) {
-                                let _ = std::fs::remove_file(&vacio);
+                        crate::downloads::Final::Fallida { destino, motivo } => {
+                            eprintln!(
+                                "wrusp: descarga sin terminar ({motivo}): {}",
+                                destino.display()
+                            );
+                            if avisos {
+                                let nombre = destino
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                crate::notifications::show(
+                                    webview
+                                        .label()
+                                        .strip_prefix("account-")
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    "Descarga sin terminar".to_string(),
+                                    format!("{nombre} no se pudo descargar. Vuelve a intentarlo desde el chat."),
+                                );
                             }
-                            eprintln!("wrusp: descarga sin terminar (cancelada o fallida)");
+                        }
+                        crate::downloads::Final::Desconocida => {
+                            eprintln!("wrusp: descarga cancelada antes de empezar");
                         }
                     }
                     return true;
@@ -1074,13 +1394,10 @@ fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> 
             let dir = crate::config::download_dir(webview.app_handle());
             let _ = std::fs::create_dir_all(&dir);
             match elegir_destino_descarga(&webview, &dir, &nombre) {
-                Some(ruta) => {
+                Some((ruta, marcador)) => {
                     eprintln!("wrusp: descarga aceptada en {}", ruta.display());
-                    DESCARGAS_EN_CURSO
-                        .lock()
-                        .unwrap()
-                        .insert(url.to_string(), ruta.clone());
-                    *destination = ruta;
+                    *destination =
+                        crate::downloads::solicitar(webview.label(), url.as_str(), ruta, marcador);
                     true
                 }
                 None => {
@@ -1090,29 +1407,47 @@ fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> 
             }
         });
 
+    // En Windows y macOS el estado de la vista sale del evento de carga de
+    // Tauri. En Linux se escucha al motor directamente (`watch_loading`), que
+    // además dice cuándo una carga ha fallado.
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.on_page_load(|webview, payload| {
+        let id = webview
+            .label()
+            .strip_prefix("account-")
+            .unwrap_or_default()
+            .to_string();
+        match payload.event() {
+            tauri::webview::PageLoadEvent::Started => {
+                set_view_state(webview.app_handle(), &id, ViewState::Loading, "")
+            }
+            tauri::webview::PageLoadEvent::Finished => view_loaded(webview.app_handle(), &id),
+        }
+    });
+
     // Aislamiento de sesión por cuenta: en Linux, Tauri crea un `WebContext` de
     // WebKitGTK distinto por cada directorio de datos, así que cookies,
     // localStorage e IndexedDB quedan separados. La ruta pasa por la misma
     // validación de confinamiento que el borrado: una cuenta con id inválido no
     // debe abrir vista (ni caer a un perfil compartido).
     let builder = {
-        let profile = match crate::config::profile_path(app, &account.id) {
-            Ok(profile) => profile,
-            Err(err) => {
-                eprintln!("wrusp: no se abre la cuenta {:?}: {err}", account.name);
-                return Ok(());
-            }
-        };
-        let _ = std::fs::create_dir_all(&profile);
+        let profile = crate::config::profile_path(app, &account.id)?;
+        std::fs::create_dir_all(&profile)
+            .map_err(|e| format!("No se pudo crear la carpeta del perfil: {e}"))?;
         builder.data_directory(profile)
     };
 
-    let view = window.add_child(
-        builder,
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(size.width, size.height),
-    )?;
+    let view = window
+        .add_child(
+            builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(size.width, size.height),
+        )
+        .map_err(|e| format!("No se pudo crear la vista: {e}"))?;
     let _ = view.set_zoom(account_zoom(app, &account.id));
+    #[cfg(target_os = "linux")]
+    watch_loading(app, &view, &account.id);
+    crate::downloads::vigilar(&view);
     // Sin esto WebKitGTK no expone las APIs de medios —WhatsApp diría que el
     // navegador no admite notas de voz ni cámara— ni nos entrega las
     // notificaciones del service worker.
@@ -1161,9 +1496,46 @@ fn create_account_view(app: &AppHandle, account: &Account) -> tauri::Result<()> 
     Ok(())
 }
 
+/// Sigue la carga de la vista de una cuenta con las señales del motor.
+///
+/// `load-failed` es la única forma de saber que WhatsApp no ha cargado: el
+/// motor enseña entonces su página de error y da la carga por «terminada».
+/// Que una navegación se convierta en descarga, o que se cancele, también
+/// pasa por esa señal y no es un fallo de la página: solo cuentan los errores
+/// de red.
+#[cfg(target_os = "linux")]
+fn watch_loading(
+    app: &AppHandle,
+    view: &tauri::Webview<crate::runtime::Runtime>,
+    account_id: &str,
+) {
+    let (app, id) = (app.clone(), account_id.to_string());
+    let _ = view.with_webview(move |plataforma| {
+        use webkit2gtk::{LoadEvent, NetworkError, WebViewExt};
+        let nativa = plataforma.inner();
+        let (handle, cuenta) = (app.clone(), id.clone());
+        nativa.connect_load_changed(move |_, evento| match evento {
+            LoadEvent::Started => set_view_state(&handle, &cuenta, ViewState::Loading, ""),
+            LoadEvent::Finished => view_loaded(&handle, &cuenta),
+            _ => {}
+        });
+        nativa.connect_load_failed(move |_, _, _, error| {
+            if error
+                .kind::<NetworkError>()
+                .is_some_and(|tipo| tipo != NetworkError::Cancelled)
+            {
+                eprintln!("wrusp: una cuenta no ha cargado: {}", error.message());
+                set_view_state(&app, &id, ViewState::Error, error.message());
+            }
+            false // la página de error del motor se enseña igual
+        });
+    });
+}
+
 /// Destino de una descarga: diálogo nativo de «guardar como», partiendo de la
 /// carpeta configurada y con el nombre que sugiere la página. `None` = el
-/// usuario canceló y la descarga no ocurre.
+/// usuario canceló y la descarga no ocurre. El segundo valor dice si el
+/// destino es un fichero vacío que se acaba de crear para reservar el nombre.
 ///
 /// Corre dentro de la señal con la que WebKit espera el destino, en el hilo
 /// principal: `run()` abre un bucle GTK anidado, así que la ventana sigue
@@ -1173,7 +1545,7 @@ fn elegir_destino_descarga(
     webview: &tauri::Webview<crate::runtime::Runtime>,
     dir: &std::path::Path,
     nombre: &str,
-) -> Option<std::path::PathBuf> {
+) -> Option<(std::path::PathBuf, bool)> {
     use gtk::prelude::{FileChooserExt, NativeDialogExt};
 
     // Arnés de pruebas: sin nadie delante que pulse botones, la descarga se
@@ -1191,12 +1563,12 @@ fn elegir_destino_descarga(
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        return Some(crate::config::unique_path(dir.join(nombre)));
+        return Some((crate::config::unique_path(dir.join(nombre)), true));
     }
 
     let Ok(ventana) = webview.window().gtk_window() else {
         // Sin ventana GTK no hay diálogo posible: a la carpeta configurada.
-        return Some(crate::config::unique_path(dir.join(nombre)));
+        return Some((crate::config::unique_path(dir.join(nombre)), true));
     };
     let dialogo = gtk::FileChooserNative::new(
         Some("Guardar fichero"),
@@ -1210,9 +1582,12 @@ fn elegir_destino_descarga(
     let _ = dialogo.set_current_folder(dir);
     dialogo.set_current_name(nombre);
     let respuesta = dialogo.run();
+    // Lo que elige el usuario puede ser un fichero suyo que ha aceptado
+    // sobrescribir: no es un marcador, y si la descarga falla no se toca.
     (respuesta == gtk::ResponseType::Accept)
         .then(|| dialogo.filename())
         .flatten()
+        .map(|ruta| (ruta, false))
 }
 
 /// En Windows y macOS se conserva el comportamiento de siempre —a la carpeta
@@ -1222,8 +1597,8 @@ fn elegir_destino_descarga(
     _webview: &tauri::Webview<crate::runtime::Runtime>,
     dir: &std::path::Path,
     nombre: &str,
-) -> Option<std::path::PathBuf> {
-    Some(crate::config::unique_path(dir.join(nombre)))
+) -> Option<(std::path::PathBuf, bool)> {
+    Some((crate::config::unique_path(dir.join(nombre)), true))
 }
 
 /// Destruye la vista de una cuenta (al borrarla).
@@ -1231,6 +1606,7 @@ pub fn close_account_view(app: &AppHandle, account_id: &str) {
     if let Some(view) = app.get_webview(&view_label(account_id)) {
         let _ = view.close();
     }
+    set_view_state(app, account_id, ViewState::Closed, "");
 }
 
 /// Redibuja la barra lateral en todas las vistas: se llama al añadir, renombrar
@@ -1272,19 +1648,91 @@ pub fn sync_bounds(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        account_navigation_allowed, notification_is_redundant, sum_unread, unread_count_from_title,
-        unread_order_authorized,
+        account_navigation_allowed, accounts_to_open_at_start, notification_is_redundant,
+        notification_text, prune_unread, sum_unread, unread_count_from_title,
+        unread_order_authorized, unread_texts,
     };
+    use crate::config::{Account, NotificationDetail};
+
+    #[test]
+    fn al_borrar_una_cuenta_sus_no_leidos_dejan_de_contar() {
+        // A=3 y B=2: cinco en total.
+        let mut cuentas = vec![Account::new("a", "Personal"), Account::new("b", "Trabajo")];
+        let mut no_leidos = std::collections::HashMap::new();
+        no_leidos.insert("a".to_string(), 3);
+        no_leidos.insert("b".to_string(), 2);
+        let (titulo, bandeja) = unread_texts(&cuentas, &no_leidos);
+        assert_eq!(titulo, "(5) Wrusp");
+        assert_eq!(bandeja, "Wrusp — Personal: 3 · Trabajo: 2");
+
+        // Renombrar A: el desglose lleva el nombre nuevo sin esperar a nadie.
+        cuentas[0].name = "Casa".into();
+        assert_eq!(
+            unread_texts(&cuentas, &no_leidos).1,
+            "Wrusp — Casa: 3 · Trabajo: 2"
+        );
+
+        // Borrar A: de cinco a dos, y su contador sale del mapa.
+        cuentas.remove(0);
+        prune_unread(&cuentas, &mut no_leidos);
+        assert_eq!(no_leidos.len(), 1);
+        assert_eq!(unread_texts(&cuentas, &no_leidos).0, "(2) Wrusp");
+
+        // Borrar B: cero, y el título vuelve a ser el nombre a secas.
+        cuentas.clear();
+        prune_unread(&cuentas, &mut no_leidos);
+        assert!(no_leidos.is_empty());
+        let (titulo, bandeja) = unread_texts(&cuentas, &no_leidos);
+        assert_eq!(titulo, "Wrusp");
+        assert_eq!(bandeja, "Wrusp — sin mensajes nuevos");
+    }
+
+    #[test]
+    fn el_aviso_mas_privado_no_dice_ni_quien_ni_a_que_cuenta() {
+        let aviso =
+            |detalle, cuenta| notification_text(detalle, "Ana", "¿Quedamos a las 8?", cuenta);
+        assert_eq!(
+            aviso(NotificationDetail::All, Some("Trabajo")),
+            (
+                "Ana · Trabajo".to_string(),
+                "¿Quedamos a las 8?".to_string()
+            )
+        );
+        assert_eq!(
+            aviso(NotificationDetail::All, None),
+            ("Ana".to_string(), "¿Quedamos a las 8?".to_string())
+        );
+        assert_eq!(
+            aviso(NotificationDetail::HideMessage, Some("Trabajo")),
+            ("Ana · Trabajo".to_string(), "Nuevo mensaje".to_string())
+        );
+        for cuenta in [Some("Trabajo"), None] {
+            let (titulo, cuerpo) = aviso(NotificationDetail::AppOnly, cuenta);
+            assert_eq!(
+                (titulo.as_str(), cuerpo.as_str()),
+                ("Wrusp", "Nuevo mensaje")
+            );
+        }
+    }
+
+    #[test]
+    fn al_iniciar_solo_se_conectan_las_cuentas_marcadas() {
+        let mut cuentas = vec![
+            Account::new("a", "Personal"),
+            Account::new("b", "Trabajo"),
+            Account::new("c", "Familia"),
+        ];
+        // Por defecto, como siempre: solo la primera, que no va en esta lista.
+        assert!(accounts_to_open_at_start(&cuentas).is_empty());
+        // La marca de la primera no la duplica; la de la tercera la añade.
+        cuentas[0].open_at_start = true;
+        cuentas[2].open_at_start = true;
+        assert_eq!(accounts_to_open_at_start(&cuentas), ["c".to_string()]);
+    }
 
     #[test]
     fn el_total_de_no_leidos_no_desborda() {
-        let cuenta = |id: &str| crate::config::Account {
-            id: id.into(),
-            name: id.into(),
-            zoom: 1.0,
-            color: None,
-            muted: false,
-        };
+        let cuenta = |id: &str| Account::new(id, id);
         let cuentas = [cuenta("a"), cuenta("b"), cuenta("c")];
         let mut no_leidos = std::collections::HashMap::new();
         no_leidos.insert("a".to_string(), 3);

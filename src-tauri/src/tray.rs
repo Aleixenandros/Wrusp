@@ -2,7 +2,8 @@
 //!
 //! El menú se reconstruye cada vez que cambia la lista de cuentas. En GNOME
 //! sin la extensión AppIndicator el icono no se muestra (limitación del
-//! escritorio, no de la app).
+//! escritorio, no de la app); en Wayland ni se crea hasta que haya quien lo
+//! enseñe (ver `create_when_possible`).
 //!
 //! Cada cuenta lleva sus no leídos en el menú («Trabajo (5)»): en Linux el
 //! tooltip de la bandeja no se muestra, así que era el único sitio donde
@@ -113,6 +114,107 @@ fn account_label(account: &Account, unread: &HashMap<String, u32>) -> String {
         0 => account.name.clone(),
         n => format!("{} ({n})", account.name),
     }
+}
+
+/// Crea el icono de bandeja cuando hay dónde ponerlo.
+///
+/// Un icono de bandeja se le ofrece a quien atienda
+/// `org.kde.StatusNotifierWatcher` en el bus de sesión. Si no hay nadie
+/// —GNOME sin la extensión de indicadores, por ejemplo—, libayatana recurre a
+/// `GtkStatusIcon`, que en Wayland no existe: no enseña nada y deja en el
+/// registro dos `Gtk-CRITICAL … gtk_widget_get_scale_factor` cada vez (A18).
+/// Así que en Wayland se pregunta antes y, si no hay bandeja, se espera a que
+/// aparezca. En X11 no se espera a nadie: allí `GtkStatusIcon` sí funciona,
+/// y es lo que usan las bandejas XEmbed de toda la vida.
+///
+/// La consulta al bus va en un hilo propio, como todo lo que puede tardar
+/// (ADR-048); el icono se crea de vuelta en el principal.
+#[cfg(target_os = "linux")]
+pub fn create_when_possible(app: &AppHandle) -> tauri::Result<()> {
+    use gtk::prelude::*;
+    let wayland = gtk::gdk::Display::default()
+        .is_some_and(|pantalla| pantalla.type_().name() == "GdkWaylandDisplay");
+    if !wayland {
+        return create(app);
+    }
+    let app = app.clone();
+    let lanzado = std::thread::Builder::new()
+        .name("wrusp-bandeja".into())
+        .spawn({
+            let app = app.clone();
+            move || {
+                match esperar_bandeja() {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!("wrusp: ha aparecido una bandeja: se crea el icono"),
+                    // Sin poder preguntar, se hace lo de siempre.
+                    Err(err) => eprintln!(
+                        "wrusp: no se pudo saber si hay bandeja ({err}): el icono se crea igualmente"
+                    ),
+                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(err) = create(&handle) {
+                        eprintln!("wrusp: no se pudo crear el icono de bandeja: {err}");
+                    }
+                });
+            }
+        });
+    match lanzado {
+        Ok(_) => Ok(()),
+        Err(_) => create(&app),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn create_when_possible(app: &AppHandle) -> tauri::Result<()> {
+    create(app)
+}
+
+/// Vuelve cuando alguien atiende la bandeja en el bus de sesión: `true` si ya
+/// estaba, `false` si ha habido que esperarlo. Bloquea; nunca en el hilo
+/// principal.
+#[cfg(target_os = "linux")]
+fn esperar_bandeja() -> zbus::Result<bool> {
+    use zbus::blocking::MessageIterator;
+
+    const VIGILANTE: &str = "org.kde.StatusNotifierWatcher";
+    let conn = crate::mpris::conexion_sesion()?;
+    // La suscripción va antes que la pregunta, para no perder una bandeja que
+    // aparezca entre las dos.
+    let regla = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")?
+        .interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?
+        .add_arg(VIGILANTE)?
+        .build();
+    let cambios = MessageIterator::for_match_rule(regla, &conn, None)?;
+
+    let respuesta = conn.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &(VIGILANTE,),
+    )?;
+    let (hay,): (bool,) = respuesta.body().deserialize()?;
+    if hay {
+        return Ok(true);
+    }
+    eprintln!(
+        "wrusp: esta sesión no tiene bandeja (nadie atiende {VIGILANTE}): el icono se creará si aparece"
+    );
+    for mensaje in cambios {
+        let Ok(mensaje) = mensaje else { continue };
+        if let Ok((_, _, dueno)) = mensaje.body().deserialize::<(String, String, String)>() {
+            if !dueno.is_empty() {
+                return Ok(false);
+            }
+        }
+    }
+    Err(zbus::Error::Failure(
+        "se cerró el bus antes de que apareciera una bandeja".into(),
+    ))
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -289,13 +391,7 @@ mod tests {
 
     #[test]
     fn la_cuenta_lleva_sus_no_leidos_solo_si_tiene() {
-        let cuenta = Account {
-            id: "a".into(),
-            name: "Trabajo".into(),
-            zoom: 1.0,
-            color: None,
-            muted: false,
-        };
+        let cuenta = Account::new("a", "Trabajo");
         let mut no_leidos = HashMap::new();
         assert_eq!(account_label(&cuenta, &no_leidos), "Trabajo");
         no_leidos.insert("a".to_string(), 0);

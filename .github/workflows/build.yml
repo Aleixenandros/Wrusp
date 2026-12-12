@@ -40,7 +40,7 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
           components: clippy, rustfmt
@@ -117,9 +117,9 @@ jobs:
       # seguridad o una licencia fuera de la lista no llegan a un paquete
       # aunque la versión se etiquete sin pasar por una PR.
       - name: Instalar cargo-deny
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.22.3
 
       - name: cargo-deny (bloqueante)
         working-directory: src-tauri
@@ -157,7 +157,7 @@ jobs:
         run: sed -n 's/^channel = "\(.*\)"/channel=\1/p' src-tauri/rust-toolchain.toml >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
           targets: ${{ matrix.target }}
@@ -212,16 +212,36 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # ── Build Tauri ───────────────────────────────────────────
-      # Proyecto sin Node: tauri-action detecta que no hay package.json y usa
-      # la CLI de Tauri por su cuenta. Con targets "all" en tauri.conf.json
-      # genera deb+rpm+AppImage en Linux, msi+nsis en Windows y dmg+app en
-      # macOS, y crea el release como borrador. Sin firma de código:
-      # en Windows avisará SmartScreen y en macOS hay que quitar la cuarentena.
+      # Proyecto sin Node. La CLI de Tauri se instala aquí con su versión: si
+      # se deja que tauri-action traiga «la última», un paquete publicado no
+      # dice con qué se empaquetó. Con targets "all" en tauri.conf.json genera
+      # deb+rpm+AppImage en Linux, msi+nsis en Windows y dmg+app en macOS, y
+      # crea el release como borrador. Sin firma de código: en Windows avisará
+      # SmartScreen y en macOS hay que quitar la cuarentena.
+      - name: Instalar la CLI de Tauri
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: tauri-cli@2.13.0
+
+      - name: Versiones usadas
+        shell: bash
+        run: |
+          {
+            echo "### Herramientas de esta compilación (${{ matrix.platform }})"
+            echo ""
+            echo '```'
+            rustc --version
+            cargo --version
+            cargo tauri --version
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Build
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          tauriScript:  cargo tauri
           # Solo publicar release cuando el disparador es un tag `v*`. En un
           # `workflow_dispatch` desde `main`, con tagName vacío tauri-action
           # se limita a compilar (smoke test) sin tocar releases.

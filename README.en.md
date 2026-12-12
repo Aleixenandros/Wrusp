@@ -7,15 +7,17 @@
 Wrusp wraps WhatsApp Web in a native webview and adds what the web version doesn't offer on the desktop:
 
 - **One window with a sidebar** — every account lives in the same window; switch between them with a click, without reloading the session.
-- **Multi-account** — each account keeps a fully isolated session (separate webview profiles).
+- **Multi-account** — each account keeps a fully isolated session (separate webview profiles), and you choose which ones connect at startup.
 - **Video plays inside the chat** — codecs come from your system through GStreamer.
 - **Voice notes and camera** — the view gets the capture permissions the engine ships disabled.
 - **Desktop notifications** — with sender and message, including the ones WhatsApp fires from its service worker.
 - **Drag and drop** — drop a file onto a chat to send it.
 - **Unread counter** — badge on the tray and taskbar icon, and per account in the sidebar.
-- **Keyboard shortcuts** — `Ctrl`+`1`…`9` to switch accounts, `Ctrl`+`U` to add one, `Ctrl`+`P` for settings, plus per-account zoom that is remembered.
+- **Keyboard shortcuts** — `Ctrl`+`1`…`9` to switch accounts, `Ctrl`+`U` to add one, `Ctrl`+`P` for settings, `F6` to walk the account bar with the keyboard, plus per-account zoom that is remembered.
 - **System tray** — closing the window hides it; Wrusp keeps receiving messages from the tray, whose menu shows each account's unread count.
 - **Do not disturb** — silence notifications from every account for 30 minutes, a few hours or until tomorrow, from the tray menu.
+- **Notifications your way** — three levels of detail (everything, no message text, or just "Wrusp") and quiet hours per weekday and per account.
+- **Preferences backup** — export the theme, options and per-account preferences and take them to another computer; sessions and messages are never included.
 - **Download finished notice** — with buttons to open the file or show it in its folder.
 - **Spell checking** — with the system dictionaries for your desktop languages.
 - **The window comes back where you left it** — with its size and, on X11, its position.
@@ -131,11 +133,13 @@ cargo build --release
    own session and you switch between them with a click.
 4. Close the window freely: Wrusp stays in the system tray.
 5. Settings (<kbd>Ctrl</kbd>+<kbd>P</kbd>) are organised into sections in a side
-   menu: accounts, appearance, folders, behaviour, shortcuts and about.
+   menu: accounts, appearance, folders, behaviour, notifications, shortcuts,
+   preferences backup, diagnostics and about.
 
 All data lives in `~/.local/share/wrusp/`: `config.json` holds the settings and
 `profiles/` the sessions. Deleting an account from the app removes its profile
-and signs that session out.
+and signs that session out. If `config.json` cannot be read, Wrusp does not
+overwrite it: it keeps a copy and asks in Settings what to do.
 
 ## Architecture (overview)
 
@@ -143,8 +147,8 @@ and signs that session out.
   persistence.
 - `ui/` — settings page (static HTML/CSS/JS, no frameworks).
 - A single window holding stacked webviews (one per account plus settings);
-  only one is visible at a time. The sidebar is injected into the visible view
-  so it behaves identically across profiles.
+  only one is visible at a time. On Linux the sidebar is a GTK panel of the
+  window itself; elsewhere it is injected into the visible view.
 - Each account uses its own `data_directory` → isolated, persistent webview
   context → independent WhatsApp sessions.
 - WhatsApp views have **no** Tauri IPC: they talk to Rust through a custom
@@ -172,6 +176,9 @@ cargo run --example banco_promo
 That script manipulates WhatsApp's DOM and once left the conversation panel
 blank; the bench checks it against two mock-ups of the real structure.
 
+If you touch `ui/`, run `banco_ajustes`; if you touch the sidebar, `banco_barra`.
+CI runs the benches that need no video on every change, on a virtual display.
+
 ## License
 
 [Apache-2.0](LICENSE)
@@ -186,4 +193,4 @@ blank; the bench checks it against two mock-ups of the real structure.
   above).
 - On GNOME you need the
   [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/)
-  extension for the tray icon.
+  extension for the tray icon. Wrusp creates it as soon as the tray shows up.

@@ -3,31 +3,12 @@
 # una excepción sin justificación escrita es una excepción que nadie revisa.
 
 [advisories]
-# Todas las excepciones actuales son avisos «unmaintained» (crates archivados),
-# NO vulnerabilidades. Revisar la lista con cada actualización mayor de Tauri:
-# desaparecerán cuando la bandeja de Tauri migre de GTK3 y renueve transitivas.
+# Las únicas excepciones son avisos «unmaintained» (crates archivados), NO
+# vulnerabilidades. Hasta la 0.4.26 había dieciséis más: los enlaces de gtk-rs
+# para GTK3, `proc-macro-error` y las `unic-*`. Con Tauri 2.13 y gtk 0.19
+# dejaron de estar en el árbol y se retiraron (12-12-2026): una excepción que
+# ya no casa con nada es una puerta abierta para el día que vuelva.
 ignore = [
-  # gtk-rs GTK3: bindings archivados, pero AppIndicator/tray-icon todavía los
-  # necesita en Linux. Sin alternativa mientras ese stack no salte a GTK4.
-  # Detectado 2026-08-13 en el primer run de CI.
-  "RUSTSEC-2024-0411",
-  "RUSTSEC-2024-0412",
-  "RUSTSEC-2024-0413",
-  "RUSTSEC-2024-0414",
-  "RUSTSEC-2024-0415",
-  "RUSTSEC-2024-0416",
-  "RUSTSEC-2024-0417",
-  "RUSTSEC-2024-0418",
-  "RUSTSEC-2024-0419",
-  "RUSTSEC-2024-0420",
-  # proc-macro-error sin mantenedor; transitiva del ecosistema de macros GTK.
-  "RUSTSEC-2024-0370",
-  # unic-*: archivadas; transitivas de Tauri. Sin parche aguas arriba.
-  "RUSTSEC-2025-0075",
-  "RUSTSEC-2025-0080",
-  "RUSTSEC-2025-0081",
-  "RUSTSEC-2025-0098",
-  "RUSTSEC-2025-0100",
   # zvariant, zvariant_derive y zbus_names se fundieron en zbus 6 y sus crates
   # sueltos se archivaron (2026-10-16). Wrusp va con zbus 5 porque
   # tauri-plugin-single-instance 2.5.x exige `zbus ^5.9`; migrar cuando ese
