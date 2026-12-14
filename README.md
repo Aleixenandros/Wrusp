@@ -186,7 +186,9 @@ Ese script toca el DOM de WhatsApp y ya dejó una vez el panel de conversación 
 blanco; el banco lo comprueba contra dos maquetas de la estructura real.
 
 Si tocas `ui/` pasa `banco_ajustes`, y si tocas la barra lateral, `banco_barra`.
-El CI ejecuta en cada cambio, con pantalla virtual, los bancos que no necesitan
+Si tocas la ventana o actualizas Tauri, `scripts/prueba-ventana.sh`, que arranca
+la aplicación de verdad y comprueba que WhatsApp cabe en su hueco. El CI ejecuta
+en cada cambio, con pantalla virtual, esa prueba y los bancos que no necesitan
 vídeo.
 
 ## Licencia

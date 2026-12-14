@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.28" date="2026-12-14">
+      <description>
+        <p>WhatsApp vuelve a caber en la ventana y se ve la caja de escribir: en la 0.4.27 la página se salía por la derecha y por abajo.</p>
+      </description>
+    </release>
     <release version="0.4.27" date="2026-12-12">
       <description>
         <p>Un fichero de configuración ilegible ya no se pierde, los adjuntos cortados no se mezclan y las descargas a medias no se dan por buenas. Se puede elegir qué cuentas se conectan al iniciar, cuánto enseñan los avisos y en qué horarios callan, y llevar las preferencias a otro equipo. La barra de cuentas se maneja con el teclado y la cuenta activa se reconoce sin depender del color.</p>

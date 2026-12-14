@@ -478,12 +478,17 @@ mod arnes {
             return;
         };
         let vistas = vistas.clone();
+        let vistas_ventana = vistas.clone();
         glib::timeout_add_local_once(Duration::from_secs(3), move || {
             geometria(&vistas);
             if let Some(ruta) = std::env::var_os("WRUSP_PRUEBA_BARRA_CAPTURA") {
                 capturar(std::path::Path::new(&ruta));
             }
         });
+        if modo == "ventana" {
+            redimensionar(app, vistas_ventana);
+            return;
+        }
         if modo != "teclas" {
             return;
         }
@@ -649,6 +654,74 @@ mod arnes {
         }
     }
 
+    /// `WRUSP_PRUEBA_BARRA=ventana`: sale de maximizada a 1100 × 760, pasa a
+    /// la segunda cuenta, mide, vuelve a maximizar y mide otra vez. Las vistas
+    /// tienen que seguir a su hueco en los dos sentidos, también la que estaba
+    /// oculta mientras cambiaba.
+    fn redimensionar(app: &AppHandle, vistas: gtk::Box) {
+        let Some(ventana) = app.get_window(crate::shell::MAIN_WINDOW) else {
+            return;
+        };
+        let (v1, v2) = (ventana.clone(), ventana);
+        glib::timeout_add_local_once(Duration::from_secs(4), move || {
+            decir("se quita la maximización y se pide 1100 × 760");
+            let _ = v1.unmaximize();
+            let _ = v1.set_size(tauri::LogicalSize::new(1100.0, 760.0));
+        });
+        // Con la ventana ya en otro tamaño, a la segunda cuenta: si estaba
+        // abierta y oculta, tiene que salir con el hueco de ahora.
+        let app_cambio = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(5500), move || {
+            let segunda = app_cambio
+                .state::<ConfigState>()
+                .0
+                .lock()
+                .unwrap()
+                .accounts
+                .get(1)
+                .map(|a| a.id.clone());
+            if let Some(id) = segunda {
+                decir("se pasa a la segunda cuenta");
+                let _ = crate::shell::show_account(&app_cambio, &id);
+            }
+        });
+        let medir = vistas.clone();
+        glib::timeout_add_local_once(Duration::from_secs(7), move || geometria(&medir));
+        glib::timeout_add_local_once(Duration::from_secs(8), move || {
+            decir("se vuelve a maximizar");
+            let _ = v2.maximize();
+        });
+        glib::timeout_add_local_once(Duration::from_secs(11), move || geometria(&vistas));
+    }
+
+    /// Cada vista frente a su hueco: si alguna mide más, la página se sale.
+    fn geometria_de_vistas(vistas: &gtk::Box) {
+        for contenedor in vistas.children() {
+            let Ok(contenedor) = contenedor.downcast::<gtk::Container>() else {
+                continue;
+            };
+            let hueco = contenedor.allocation();
+            for (i, vista) in contenedor.children().iter().enumerate() {
+                let a = vista.allocation();
+                let cabe = a.width() <= hueco.width() && a.height() <= hueco.height();
+                decir(&format!(
+                    "vista {}: {}×{} en un hueco de {}×{}{} · {}",
+                    i + 1,
+                    a.width(),
+                    a.height(),
+                    hueco.width(),
+                    hueco.height(),
+                    if vista.is_visible() {
+                        " · visible"
+                    } else {
+                        ""
+                    },
+                    if cabe { "cabe" } else { "NO CABE" }
+                ));
+            }
+        }
+    }
+
     fn geometria(vistas: &gtk::Box) {
         BARRA.with(|b| {
             let b = b.borrow();
@@ -665,6 +738,7 @@ mod arnes {
                 v.width(),
                 v.height()
             ));
+            geometria_de_vistas(vistas);
             geometria_de_cuentas(barra);
         });
     }

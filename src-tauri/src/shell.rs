@@ -6,9 +6,11 @@
 //! recargar la sesión. La de ajustes solo existe mientras se usa: se crea al
 //! abrirla y se cierra un rato después de dejar de verse (ADR-047).
 //!
-//! En Linux los webviews hijos van al `vbox` GTK de la ventana, que reparte el
-//! espacio solo; en Windows y macOS tienen dimensiones propias y `sync_bounds`
-//! las actualiza al redimensionar.
+//! En Linux, desde Tauri 2.13, los webviews hijos van a un `GtkFixed` de Tauri
+//! que les da justo el tamaño que se les pide: se crean con el de su hueco y
+//! con reajuste automático, y Tauri los sigue al hueco cada vez que GTK lo
+//! reparte (`views_room`). En Windows y macOS tienen dimensiones propias y
+//! `sync_bounds` las actualiza al redimensionar.
 
 use crate::config::{Account, ConfigState};
 use crate::runtime::AppHandle;
@@ -651,9 +653,7 @@ fn create_settings_view(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_window(MAIN_WINDOW) else {
         return Ok(());
     };
-    let size = window
-        .inner_size()?
-        .to_logical::<f64>(window.scale_factor()?);
+    let size = views_room(&window)?;
     let handle = app.clone();
     // El origen de la vista de ajustes lo decide Tauri y cambia con la
     // plataforma (`tauri://localhost`, `http://tauri.localhost`…), así que no
@@ -690,6 +690,8 @@ fn create_settings_view(app: &AppHandle) -> tauri::Result<()> {
         })
         .initialization_script(aislado(rail::mode_script(barra_en_pagina())))
         .initialization_script(aislado(rail::runtime_script(SETTINGS_VIEW)));
+    #[cfg(target_os = "linux")]
+    let settings = settings.auto_resize();
 
     let vista = window.add_child(
         settings,
@@ -1281,10 +1283,7 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
     let Some(window) = app.get_window(MAIN_WINDOW) else {
         return Err("No hay ventana en la que abrir la cuenta".into());
     };
-    let size = window
-        .inner_size()
-        .and_then(|s| Ok(s.to_logical::<f64>(window.scale_factor()?)))
-        .map_err(|e| format!("No se pudo medir la ventana: {e}"))?;
+    let size = views_room(&window).map_err(|e| format!("No se pudo medir la ventana: {e}"))?;
     let mode = app.state::<ConfigState>().0.lock().unwrap().theme;
     let handle = app.clone();
 
@@ -1437,6 +1436,8 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
         builder.data_directory(profile)
     };
 
+    #[cfg(target_os = "linux")]
+    let builder = builder.auto_resize();
     let view = window
         .add_child(
             builder,
@@ -1623,12 +1624,54 @@ pub fn refresh_rails(app: &AppHandle) {
     }
 }
 
+/// El hueco de las vistas, en píxeles lógicos: lo que se le pasa a Tauri al
+/// crear cada una.
+///
+/// En Linux, desde Tauri 2.13 (con `unstable`), las vistas hijas no van en
+/// una caja que les reparta el espacio, sino en un `GtkFixed` de Tauri que les
+/// da **exactamente** el tamaño pedido y recorta lo que sobre. Hasta la 0.4.26
+/// pedir el tamaño interior de la ventana no hacía daño, porque la caja lo
+/// ignoraba; con el contenedor nuevo, en la 0.4.27 la página se creía de
+/// 1920 × 1080 en un hueco de 1860 × 1052 —le faltaban la barra lateral y la
+/// barra de título— y se salía por la derecha y por abajo, con la caja de
+/// escribir fuera de la ventana.
+///
+/// Con reajuste automático, Tauri guarda la proporción entre el tamaño pedido
+/// y el hueco, y la mantiene cada vez que GTK reparte el espacio: por eso el
+/// tamaño pedido tiene que ser **el hueco**, para que la proporción sea 1. El
+/// hueco es lo que GTK le ha dado al contenedor; antes de repartir nada, el
+/// tamaño interior de la ventana, que es lo mismo que supone Tauri.
+fn views_room(window: &tauri::Window<crate::runtime::Runtime>) -> tauri::Result<LogicalSize<f64>> {
+    #[cfg(target_os = "linux")]
+    if gtk::is_initialized_main_thread() {
+        use gtk::prelude::*;
+        if let Ok(vbox) = window.default_vbox() {
+            let hueco = vbox
+                .children()
+                .iter()
+                .find(|hijo| hijo.is::<gtk::Fixed>())
+                .map(|contenedor| contenedor.allocation())
+                .filter(|a| a.width() > 1 && a.height() > 1);
+            if let Some(a) = hueco {
+                return Ok(LogicalSize::new(a.width() as f64, a.height() as f64));
+            }
+        }
+    }
+    let scale = window.scale_factor()?;
+    Ok(window.inner_size()?.to_logical::<f64>(scale))
+}
+
 /// Ajusta el tamaño de las vistas al de la ventana.
 ///
 /// En Windows y macOS los webviews hijos tienen dimensiones propias que hay
-/// que refrescar al
-/// redimensionar.
+/// que refrescar al redimensionar. En Linux no se toca: las vistas siguen
+/// solas a su hueco (`views_room`), y fijarles aquí el tamaño interior de la
+/// ventana —que cuenta la barra de título y no descuenta la barra lateral—
+/// les cambiaría la proporción y volverían a salirse.
 pub fn sync_bounds(app: &AppHandle) {
+    if cfg!(target_os = "linux") {
+        return;
+    }
     let Some(window) = app.get_window(MAIN_WINDOW) else {
         return;
     };

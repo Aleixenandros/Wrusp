@@ -171,10 +171,10 @@ jobs:
             xvfb \
             dbus
 
-      - name: Compilar los bancos
+      - name: Compilar los bancos y Wrusp
         working-directory: src-tauri
         run: |
-          cargo build --locked \
+          cargo build --locked --bin wrusp \
             --example banco_ajustes --example banco_barra --example banco_tema \
             --example banco_soltar --example banco_promo --example banco_disfraz
 
@@ -217,6 +217,27 @@ jobs:
             echo "::error::$fallos banco(s) con fallos"
             exit 1
           fi
+
+      # La aplicación entera, no un banco: en la 0.4.27 las vistas medían lo
+      # que la ventana y no lo que su hueco, y la caja de escribir quedaba
+      # fuera. Ningún banco lo vio porque ninguno monta la ventana de Wrusp.
+      - name: La ventana de verdad (pantalla virtual)
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set +e
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./scripts/prueba-ventana.sh > ventana.txt 2>&1
+          estado=$?
+          cat ventana.txt
+          {
+            echo "### La ventana de verdad"
+            echo ""
+            echo '```'
+            grep -E '^(MAL|Todo bien)' ventana.txt || tail -n 5 ventana.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$estado"
 
   # ── Regresión de plataforma: solo cargo check ─────────────────────
   # Más ligero que el job Linux; detecta roturas específicas de SO antes

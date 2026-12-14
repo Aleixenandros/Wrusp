@@ -177,7 +177,9 @@ That script manipulates WhatsApp's DOM and once left the conversation panel
 blank; the bench checks it against two mock-ups of the real structure.
 
 If you touch `ui/`, run `banco_ajustes`; if you touch the sidebar, `banco_barra`.
-CI runs the benches that need no video on every change, on a virtual display.
+If you touch the window or update Tauri, run `scripts/prueba-ventana.sh`, which
+starts the real app and checks that WhatsApp fits its space. CI runs that test
+and the benches that need no video on every change, on a virtual display.
 
 ## License
 

@@ -342,7 +342,8 @@ fn main() {
                 }
             }
             // En Windows y macOS los webviews hijos tienen dimensiones propias
-            // que hay que refrescar (en Linux el vbox ya reparte el espacio).
+            // que hay que refrescar (en Linux las sigue Tauri, ver
+            // `shell::views_room`).
             WindowEvent::Resized(_) => {
                 shell::sync_bounds(window.app_handle());
                 shell::note_geometry(window);

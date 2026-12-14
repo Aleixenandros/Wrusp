@@ -4,6 +4,16 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.4.28] — 2026-12-14
+
+### Corregido
+
+- **WhatsApp vuelve a caber en la ventana y se ve la caja de escribir (Linux).** En la 0.4.27 la página se salía por la derecha y por abajo: con la ventana maximizada en una pantalla de 1920 × 1080, WhatsApp se creía de 1920 × 1080 en un hueco de 1860 × 1052, al que le faltaban la barra lateral y la barra de título, y la caja de escribir quedaba fuera. Tauri 2.13 coloca ahora las vistas en un contenedor que les da exactamente el tamaño que se les pide, y Wrusp seguía pidiendo el de la ventana entera. Las vistas se crean ahora con el tamaño de su hueco y lo siguen al maximizar, restaurar o cambiar de cuenta, también la de Ajustes y las cuentas abiertas en segundo plano.
+
+### Mantenimiento
+
+- **Una prueba que arranca la aplicación de verdad.** `scripts/prueba-ventana.sh` abre Wrusp con un perfil desechable y una página local con el armazón de WhatsApp, maximiza, restaura, cambia de cuenta y comprueba que la página mide lo mismo que su hueco. Sin el arreglo falla; el CI la ejecuta en cada cambio con pantalla virtual. Ningún banco vio el fallo porque ninguno monta la ventana de Wrusp.
+
 ## [0.4.27] — 2026-12-12
 
 ### Corregido
