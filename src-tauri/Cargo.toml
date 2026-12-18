@@ -39,7 +39,7 @@ gtk = "0.19"
 # Se usa una única conexión durante toda la ejecución. GNOME liga los avisos al
 # emisor D-Bus y los retira si este desaparece; abrir y cerrar una conexión para
 # cada mensaje hacía que los descartase antes de llegar a mostrarlos.
-zbus = "5.19.0"
+zbus = "6.6.0"
 
 # Redirección de stdout/stderr al fichero de registro (ver `logs`).
 [target.'cfg(unix)'.dependencies]
