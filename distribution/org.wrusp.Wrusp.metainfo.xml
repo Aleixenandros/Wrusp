@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-20">
+      <description>
+        <p>Consulta los chats y mensajes de texto cargados en WhatsApp Web desde la terminal o un asistente compatible con MCP. Ambas interfaces son de solo lectura y vienen apagadas. En Ajustes puedes activar cada una por separado y elegir qué cuentas permitir.</p>
+      </description>
+    </release>
     <release version="0.4.28" date="2026-12-14">
       <description>
         <p>WhatsApp vuelve a caber en la ventana y se ve la caja de escribir: en la 0.4.27 la página se salía por la derecha y por abajo.</p>

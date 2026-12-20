@@ -4,6 +4,18 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.5.0] — 2026-12-20
+
+### Añadido
+
+- **Integración con IA de solo lectura.** En Ajustes → Integración con IA puedes activar por separado la terminal (CLI) y el servidor MCP para asistentes como Claude Code, Codex y Gemini CLI. Ambas interfaces vienen apagadas. Elige qué cuentas quieres permitir y copia la orden para conectar tu asistente. Los cambios se aplican sin reiniciar Wrusp.
+- **Consultas desde la terminal.** Con `wrusp accounts`, `chats`, `groups`, `unread`, `read`, `search` y `since` puedes consultar las conversaciones, leer textos y buscar por fecha o contenido. Prueba `wrusp read --current --limit 10` o añade `--json` para usar los resultados en un script. `wrusp status` comprueba la conexión.
+- **Ocho herramientas MCP.** El asistente se comunica con Wrusp mediante `wrusp --mcp`, sin abrir puertos de red. Puedes dejar la CLI desactivada. Un programa de tu usuario del sistema puede utilizar las interfaces activas. Si usas un asistente en la nube, puede enviar los mensajes a su proveedor.
+
+### Alcance y privacidad
+
+- **Solo se consultan los datos que WhatsApp Web tiene cargados.** Los resultados son parciales. Si falta un chat, ábrelo en Wrusp. Las consultas no cambian de conversación, no envían mensajes ni crean una copia del historial. Cada cuenta nueva empieza sin permiso y las exportaciones de preferencias excluyen estos permisos.
+
 ## [0.4.28] — 2026-12-14
 
 ### Corregido

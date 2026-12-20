@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod ai;
 mod badge;
 mod browser;
 mod clipboard;
@@ -160,6 +161,10 @@ fn audio_sin_volumen_restaurado() {
 }
 
 fn main() {
+    // Los clientes necesitan sus propios stdin, stdout y stderr. Salen antes
+    // del registro, el motor gráfico y el plugin de instancia única.
+    ai::run_if_requested();
+
     // Ojo: NO fijar `WEBKIT_DISABLE_DMABUF_RENDERER`. La 0.2.1 lo hacía y con
     // él `requestVideoFrameCallback` no dispara nunca (medido: 0 callbacks
     // frente a ~200 en 8 s sin la variable), y WhatsApp usa esa API para
@@ -234,6 +239,9 @@ fn main() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            ai::get_ai_settings,
+            ai::set_ai_enabled,
+            ai::set_ai_account,
             accounts::list_accounts,
             accounts::add_account,
             accounts::rename_account,
@@ -306,7 +314,9 @@ fn main() {
                 });
             });
 
+            ai::setup(app.handle());
             shell::create(app.handle())?;
+            ai::sync(app.handle());
             // Solo la ventana: la vista recién creada ya lleva el tema, y
             // `apply_theme` la recargaría (ver `theme`).
             theme::apply_window_theme(app.handle());
@@ -356,6 +366,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error al iniciar Wrusp")
         .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                ai::shutdown(app);
+            }
             if let RunEvent::ExitRequested { code, api, .. } = event {
                 // Sin código de salida => el proceso se quedó sin ventanas
                 // visibles; seguimos vivos en el tray. `app.exit(0)` (menú

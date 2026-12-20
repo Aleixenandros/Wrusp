@@ -93,6 +93,7 @@ const cuenta = (id, name, mas) => Object.assign({
 }, mas || {});
 const porDefecto = {
   get_about: () => banco.about,
+  get_ai_settings: () => ({cli:false, mcp:false, cliRunning:false, mcpRunning:false, binary:'/opt/Mi app/wrusp'}),
   list_accounts: () => banco.cuentas,
   get_theme: () => 'system',
   get_app_icon: () => 'whatsapp-logo-2449-orange',
@@ -818,6 +819,39 @@ escenario(async (pruebas) => {
 });
 "##;
 
+const INTEGRACION_IA: &str = r##"
+escenario(async (pruebas) => {
+  abrirPanel('ia');
+  const cli = $id('ai-cli'), mcp = $id('ai-mcp');
+  const permisos = () => [...$id('ai-accounts').querySelectorAll('input')];
+  pruebas.push(['ambas interfaces se inician apagadas', !cli.checked && !mcp.checked && !cli.disabled && !mcp.disabled]);
+  pruebas.push(['sin cuentas autorizadas por defecto', permisos().length === 2 && permisos().every(c => !c.checked)]);
+  pruebas.push(['los nombres de cuenta no son HTML', !$id('ai-accounts').querySelector('b')]);
+  cli.click();
+  await espera(100);
+  pruebas.push(['la CLI no activa MCP', cli.checked && !mcp.checked && pedidos('set_ai_enabled')[0]?.args.channel === 'cli']);
+  permisos()[1].click();
+  await espera(100);
+  pruebas.push(['solo se permite la elegida', !permisos()[0].checked && permisos()[1].checked && pedidos('set_ai_account')[0]?.args.id === 'a2']);
+  banco.falla.set_ai_enabled = 'disco lleno';
+  mcp.click();
+  await espera(100);
+  pruebas.push(['si falla el guardado queda apagado y se explica', !mcp.checked && texto('ai-status').includes('disco lleno')]);
+  banco.falla.set_ai_account = 'bloqueada';
+  permisos()[0].click();
+  await espera(100);
+  pruebas.push(['si falla un permiso se revierte', !permisos()[0].checked && texto('ai-account-status').includes('bloqueada')]);
+  const cliente = $id('ai-client');
+  cliente.value = 'json';
+  cliente.dispatchEvent(new Event('change'));
+  $id('ai-copy').click();
+  await espera(100);
+  const config = JSON.parse(pedidos('copy_text')[0].args.text);
+  pruebas.push(['se copia la ruta completa y el modo MCP', config.mcpServers.wrusp.command === '/opt/Mi app/wrusp' && config.mcpServers.wrusp.args[0] === '--mcp']);
+  pruebas.push(['el panel cabe en la ventana', document.documentElement.scrollWidth <= innerWidth + 1]);
+});
+"##;
+
 /// D03 — pestañas con teclado y nombres para el lector de pantalla.
 const TECLADO: &str = r##"
 escenario(async (pruebas) => {
@@ -1094,6 +1128,18 @@ fn escenarios() -> Vec<Escenario> {
            state: medios(todos.filter((f) => !args.names.includes(f.name))),
          });",
         MEDIOS,
+    ));
+
+    lista.push(Escenario::nuevo(
+        "Integración con IA, permisos independientes y copia",
+        "banco.cuentas = [cuenta('a1','<b>Personal</b>'), cuenta('a2','Trabajo')];
+         const access = porDefecto.get_ai_settings();
+         banco.responde.get_ai_settings = () => access;
+         banco.responde.set_ai_enabled = ({channel,enabled}) => {
+           access[channel] = enabled; access[channel + 'Running'] = enabled;
+         };
+         banco.responde.set_ai_account = ({id,enabled}) => { banco.cuentas.find(a => a.id === id).aiRead = enabled; };",
+        INTEGRACION_IA,
     ));
 
     lista.push(Escenario::nuevo(

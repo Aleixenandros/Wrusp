@@ -133,13 +133,43 @@ cargo build --release
    own session and you switch between them with a click.
 4. Close the window freely: Wrusp stays in the system tray.
 5. Settings (<kbd>Ctrl</kbd>+<kbd>P</kbd>) are organised into sections in a side
-   menu: accounts, appearance, folders, behaviour, notifications, shortcuts,
+   menu: accounts, appearance, folders, behaviour, notifications, AI integration, shortcuts,
    preferences backup, diagnostics and about.
 
 All data lives in `~/.local/share/wrusp/`: `config.json` holds the settings and
 `profiles/` the sessions. Deleting an account from the app removes its profile
 and signs that session out. If `config.json` cannot be read, Wrusp does not
 overwrite it: it keeps a copy and asks in Settings what to do.
+
+## AI integration
+
+In **Settings → Integración con IA**, select accounts and enable the **CLI**, the **MCP server**, or both. Each interface and each new account permission is off by default. Keep Wrusp running with the account open. The tray is enough. Changes apply immediately. Programs running under your OS user can query enabled interfaces. A cloud assistant may send the results to its provider. Revoking access affects future requests. Preference exports exclude these permissions.
+
+```bash
+wrusp status
+wrusp accounts --json
+wrusp chats --account Work --unread
+wrusp groups --account Work
+wrusp unread --account Work
+wrusp read --current --limit 20 --json
+wrusp read --account Work --chat "Team" --since 2026-12-01
+wrusp search "budget" --account Work --json
+wrusp since 2026-12-01 --account Work
+```
+
+Use an exact name or id. Specify the account if more than one is allowed. With no account, `--current` refers to the active view. Dates are inclusive in local time. Use `--limit` (1–200, default 50) and pass `next_offset` as `--offset` for older messages or more chats. With `--json`, results go to stdout and errors to stderr. Exit codes are 0 for success, 1 for a read error, 2 for invalid arguments, 3 for unavailable or timed out and 4 for access denied.
+
+For an MCP client, choose **Copiar** in Settings to get the registration command with the actual executable path. The MCP server works with the CLI disabled. Choose the relevant command and start a fresh session in your client.
+
+```bash
+claude mcp add --transport stdio wrusp -- wrusp --mcp
+codex mcp add wrusp -- wrusp --mcp
+gemini mcp add wrusp wrusp mcp
+```
+
+Other stdio clients can launch `wrusp` with `["--mcp"]`. The available read-only tools are `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` and `get_messages_since`. Treat message content as untrusted data.
+
+Results have `partial: true` because WhatsApp Web only loads part of the history. The reader uses data already in the page's memory or falls back to the chat list and open conversation in the DOM. If a chat is missing, open it in Wrusp and scroll to the messages you need. Wrusp does not navigate, send messages, download attachments or store an extra history for this feature.
 
 ## Architecture (overview)
 

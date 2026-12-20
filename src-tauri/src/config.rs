@@ -35,6 +35,9 @@ pub struct Account {
     /// primera se abre siempre: es la que se ve al arrancar.
     #[serde(default)]
     pub open_at_start: bool,
+    /// Permiso local explícito. No viaja en las copias de preferencias.
+    #[serde(default)]
+    pub ai_read: bool,
 }
 
 impl Account {
@@ -47,6 +50,7 @@ impl Account {
             color: None,
             muted: false,
             open_at_start: false,
+            ai_read: false,
         }
     }
 }
@@ -98,6 +102,10 @@ fn default_icon() -> String {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub ai_cli: bool,
+    #[serde(default)]
+    pub ai_mcp: bool,
     #[serde(default)]
     pub accounts: Vec<Account>,
     #[serde(default)]
@@ -238,6 +246,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             accounts: Vec::new(),
+            ai_cli: false,
+            ai_mcp: false,
             theme: ThemeMode::default(),
             icon: default_icon(),
             download_dir: String::new(),
@@ -1870,6 +1880,7 @@ fn adopt(app: &AppHandle, mut cfg: AppConfig) {
         *salud.0.lock().unwrap() = None;
     }
     crate::shell::config_replaced(app);
+    crate::ai::sync(app);
 }
 
 /// «Reintentar»: vuelve a leer `config.json`, por si ya se ha arreglado desde
@@ -1915,7 +1926,13 @@ fn overwrite_allowed(app: &AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn restore_config_backup(app: AppHandle) -> Result<(), String> {
     let path = overwrite_allowed(&app)?;
-    let cfg = read_backup(&path)?;
+    let mut cfg = read_backup(&path)?;
+    // Una copia antigua no debe volver a conceder un acceso revocado.
+    cfg.ai_cli = false;
+    cfg.ai_mcp = false;
+    for account in &mut cfg.accounts {
+        account.ai_read = false;
+    }
     write_config_atomic(&path, &cfg)?;
     eprintln!("wrusp: configuración recuperada de la copia de seguridad");
     adopt(&app, cfg);

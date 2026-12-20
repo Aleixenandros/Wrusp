@@ -134,7 +134,7 @@ pub fn view_label(account_id: &str) -> String {
     format!("account-{account_id}")
 }
 
-fn account_url() -> tauri::Url {
+pub(crate) fn account_url() -> tauri::Url {
     // En builds de depuración se puede apuntar el webview a un servidor local
     // para inspeccionar qué ve la página. Nunca se compila en release.
     #[cfg(debug_assertions)]

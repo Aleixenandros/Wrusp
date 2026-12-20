@@ -218,6 +218,12 @@ jobs:
             exit 1
           fi
 
+      - name: CLI y MCP con cuentas de prueba y una página local
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a dbus-run-session -- timeout 180 python3 scripts/prueba-ia.py
+
       # La aplicación entera, no un banco: en la 0.4.27 las vistas medían lo
       # que la ventana y no lo que su hueco, y la caja de escribir quedaba
       # fuera. Ningún banco lo vio porque ninguno monta la ventana de Wrusp.

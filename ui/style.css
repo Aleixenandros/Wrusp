@@ -1370,3 +1370,28 @@ kbd {
     animation: none;
   }
 }
+
+/* ── Integración con IA ──────────────────────────────── */
+#panel-ia > .hint:first-of-type {
+  margin: 0 0 12px;
+}
+#ai-access {
+  margin-top: 16px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+#ai-command {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#ai-client {
+  max-width: 100%;
+}

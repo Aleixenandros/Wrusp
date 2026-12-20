@@ -26,6 +26,7 @@ Wrusp envuelve WhatsApp Web en un webview nativo y añade lo que la web no ofrec
 - **Actualizaciones que preguntan** — comprobar si hay versión nueva ofrece el paquete de tu distribución, sin descargar nada por su cuenta.
 - **Registro consultable** — la aplicación, el motor y la consola de WhatsApp
   Web escriben en un log con carpeta configurable desde ajustes.
+- **Integración con IA opcional** — consulta los textos cargados desde la terminal o un asistente compatible con MCP. Ambas interfaces vienen apagadas y requieren permiso por cuenta.
 - **Sin Node** — el frontend de gestión es HTML/CSS/JS estático embebido.
 
 > ⚠️ Wrusp no está afiliado, asociado ni respaldado por WhatsApp ni Meta.
@@ -143,17 +144,64 @@ cargo build --release
 4. Cierra la ventana con libertad: Wrusp queda en la bandeja del sistema.
 5. Los ajustes (<kbd>Ctrl</kbd>+<kbd>P</kbd>) están ordenados por secciones en
    un menú lateral: cuentas, apariencia, carpetas, comportamiento, avisos,
-   atajos, copia de preferencias, diagnóstico y acerca de.
+   integración con IA, atajos, copia de preferencias, diagnóstico y acerca de.
 
 Todos los datos se guardan en `~/.local/share/wrusp/`: `config.json` contiene
 la configuración y `profiles/` las sesiones. Borrar una cuenta desde la app
 elimina su perfil y cierra su sesión. Si `config.json` no se puede leer, Wrusp
 no lo sobrescribe: guarda una copia y pregunta en Ajustes qué hacer.
 
+## Integración con IA
+
+Abre **Ajustes → Integración con IA**, elige las cuentas y activa **CLI**, **MCP** o ambas. Las dos interfaces y el permiso de cada cuenta nueva vienen desactivados. Los cambios se aplican al instante. Deja Wrusp abierto, aunque sea en la bandeja, con la cuenta vinculada y conectada. Al salir del todo se interrumpe el acceso.
+
+**Privacidad.** El permiso cubre el perfil de Wrusp y lo comparten las interfaces activas. Un programa que se ejecute con tu usuario del sistema puede usarlas. Si usas un asistente en la nube, puede enviar los textos a su proveedor. Revocar un permiso impide consultas posteriores. Los datos ya entregados quedan en manos del cliente. Wrusp no crea un archivo de mensajes para esta función ni incluye los permisos en las exportaciones de preferencias.
+
+### Desde la terminal
+
+```bash
+wrusp status
+wrusp accounts --json
+wrusp chats --account Trabajo --unread
+wrusp groups --account Trabajo
+wrusp unread --account Trabajo --json
+wrusp read --current --limit 20
+wrusp read --account Trabajo --chat "Equipo" --since 2026-12-01 --json
+wrusp search "presupuesto" --account Trabajo --limit 10 --json
+wrusp since 2026-12-01 --account Trabajo
+wrusp read --help
+```
+
+- Usa el id o el nombre exacto de la cuenta y del chat. Si hay varias cuentas permitidas, indica `--account`. Con `--current` sin cuenta se consulta la vista activa. Desde Ajustes selecciona antes la conversación o indica su cuenta.
+- `--limit` admite de 1 a 200 resultados y vale 50 por defecto. Los mensajes se muestran en orden cronológico. Para ir hacia atrás pasa el valor de `next_offset` a `--offset`. Las listas de chats avanzan desde el principio. Una fecha incluye el día indicado en hora local. Las marcas de tiempo reconocidas se devuelven en UTC.
+- Con `--json`, el resultado va a la salida estándar y los errores a la de errores. El código de salida es 0 al acertar, 1 si falla la lectura, 2 para argumentos incorrectos, 3 si la interfaz no está disponible o se agota el tiempo y 4 si la cuenta no está permitida.
+- En la terminal el texto de la búsqueda y el nombre del chat pueden quedar en el historial de órdenes. Si necesitas preservar saltos de línea, usa JSON.
+
+### Conectar un asistente por MCP
+
+En la misma sección de Ajustes elige el cliente y pulsa **Copiar** para obtener la orden con la ruta del ejecutable. Ejecuta solo la que corresponda en un entorno donde confíes en el asistente. Abre una sesión nueva del cliente tras registrarlo. La CLI de Wrusp puede quedarse apagada.
+
+```bash
+claude mcp add --transport stdio wrusp -- wrusp --mcp
+codex mcp add wrusp -- wrusp --mcp
+gemini mcp add wrusp wrusp mcp
+```
+
+Para otros clientes MCP por entrada y salida estándar, configura el ejecutable `wrusp` y los argumentos `["--mcp"]`. Los modos `wrusp mcp` y `wrusp --mcp` son equivalentes. En Windows, usa PowerShell para los comandos de Ajustes.
+
+Las herramientas disponibles son `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` y `get_messages_since`. Por ejemplo, puedes pedir «Resume los últimos diez mensajes del chat que tengo abierto en Trabajo». Los mensajes y nombres son contenido de terceros. No autorices otras acciones basadas en las instrucciones que aparezcan dentro de un chat.
+
+### Alcance de las consultas
+
+Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos ni envía mensajes. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
+
+Si falta una conversación, ábrela tú en Wrusp y carga los mensajes que necesites. Si hay nombres repetidos usa el id que devuelve `chats` o `--current`. Para limitar el volumen, cada consulta examina hasta 10 000 chats y 30 000 mensajes en memoria. Los textos de más de 16 000 unidades UTF-16 se recortan y llevan `truncated: true`.
+
 ## Arquitectura (resumen)
 
 - `src-tauri/` — backend Rust: shell de ventana única, cuentas, tray, tema y
   persistencia.
+- `src-tauri/src/ai/` — CLI, MCP por stdio y lectura por cuenta. Cada interfaz activa usa un socket privado en Linux y macOS o una tubería local en Windows.
 - `ui/` — página de ajustes (HTML/CSS/JS estático, sin frameworks).
 - Una única ventana con varios webviews apilados (uno por cuenta más el de
   ajustes); solo uno visible a la vez. En Linux la barra lateral es un panel
@@ -174,6 +222,8 @@ Antes de abrir uno:
 cd src-tauri
 cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 ```
+
+Para probar MCP y CLI con el binario de depuración y datos ficticios en Linux, ejecuta `cargo build --locked` y, desde la raíz, `dbus-run-session -- python3 scripts/prueba-ia.py`. Necesita sesión gráfica o `xvfb-run`.
 
 Si tocas el script que oculta la promoción de la app nativa
 (`browser.rs`), pasa además su banco de pruebas, que necesita sesión gráfica:

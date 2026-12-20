@@ -892,6 +892,9 @@ mod tests {
     #[test]
     fn la_exportacion_no_lleva_nada_del_equipo_ni_de_las_sesiones() {
         let mut cfg = con_cuentas();
+        cfg.ai_cli = true;
+        cfg.ai_mcp = true;
+        cfg.accounts[0].ai_read = true;
         cfg.download_dir = "/home/alguien/Descargas".into();
         cfg.log_dir = "/home/alguien/registros".into();
         cfg.temp_dir = "/var/tmp/alguien".into();
@@ -901,6 +904,9 @@ mod tests {
         cfg.pending_profile_cleanups = vec![C.to_string()];
         let json = export_json(&cfg).unwrap();
         for prohibido in [
+            "ai_cli",
+            "ai_mcp",
+            "ai_read",
             "alguien",
             "download_dir",
             "log_dir",

@@ -505,6 +505,113 @@ async function loadToggles() {
   $("toggle-autostart").hidden = toggles.autostartSupported === false;
 }
 
+// ── Integración con IA ─────────────────────────────────
+let aiSettings = null;
+
+function aiScope() {
+  const count = cuentas?.filter((a) => a.aiRead).length || 0;
+  const active = ["mcp", "cli"].filter((key) => aiSettings?.[key + "Running"]).map((key) => key.toUpperCase());
+  $("ai-scope").textContent = !cuentas ? "No se pudo consultar la lista de cuentas." :
+    !cuentas.length ? "Añade una cuenta en la sección Cuentas." :
+    !active.length ? "Las dos interfaces están apagadas." :
+    !count ? "Ninguna cuenta permitida. Marca las que quieras compartir." :
+    active.join(" y ") + (count === 1 ? " · 1 cuenta permitida" : " · " + count + " cuentas permitidas");
+}
+
+function aiAccounts() {
+  const list = $("ai-accounts");
+  const focus = list.contains(document.activeElement) ? document.activeElement.value : null;
+  list.replaceChildren(...(cuentas || []).map((a) => {
+    const row = document.createElement("label");
+    row.className = "choice";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = a.id;
+    input.checked = !!a.aiRead;
+    const label = document.createElement("span");
+    label.textContent = a.name;
+    if (cuentas.some((other) => other.id !== a.id && other.name === a.name)) {
+      const id = document.createElement("small");
+      id.textContent = a.id;
+      label.appendChild(id);
+    }
+    input.addEventListener("change", () => ocupado(input, async () => {
+      const enabled = input.checked;
+      try {
+        await invoke("set_ai_account", { id: a.id, enabled });
+        estado($("ai-account-status"), "");
+        await refresh();
+      } catch (e) {
+        input.checked = !enabled;
+        estado($("ai-account-status"), "No se pudo cambiar el permiso. " + e, "error");
+      }
+    }));
+    row.append(input, label);
+    return row;
+  }));
+  if (focus) [...list.querySelectorAll("input")].find((c) => c.value === focus)?.focus();
+  aiScope();
+}
+
+function aiCommand() {
+  if (!aiSettings) return;
+  const {binary, windows} = aiSettings;
+  const quoted = "'" + binary.replaceAll("'", windows ? "''" : "'\\''") + "'";
+  const commands = {
+    claude: "claude mcp add --transport stdio wrusp -- " + quoted + " --mcp",
+    codex: "codex mcp add wrusp -- " + quoted + " --mcp",
+    gemini: "gemini mcp add wrusp " + quoted + " mcp",
+    json: JSON.stringify({mcpServers: {wrusp: {command:binary, args:["--mcp"]}}}, null, 2),
+    cli: (windows ? "& " : "") + quoted + " accounts --json",
+  };
+  $("ai-command").textContent = commands[$("ai-client").value];
+  $("ai-copy").disabled = false;
+  estado($("ai-copy-status"), "");
+}
+
+async function loadAi() {
+  try {
+    aiSettings = await invoke("get_ai_settings");
+    const failed = [];
+    for (const key of ["mcp","cli"]) {
+      const input = $("ai-" + key);
+      input.disabled = false;
+      input.checked = aiSettings[key];
+      if (aiSettings[key] && !aiSettings[key + "Running"]) failed.push(key.toUpperCase());
+    }
+    estado($("ai-status"), failed.length ? "No se pudo iniciar " + failed.join(" y ") + ". Desactiva y vuelve a activar la interfaz." : "", "error");
+    aiScope();
+    aiCommand();
+  } catch (e) {
+    estado($("ai-status"), "No se pudo leer la configuración. " + e, "error", {hacer: loadAi});
+  }
+}
+
+function initAi() {
+  for (const channel of ["mcp","cli"]) {
+    const input = $("ai-" + channel);
+    input.addEventListener("change", () => ocupado(input, async () => {
+      const enabled = input.checked;
+      try {
+        await invoke("set_ai_enabled", {channel, enabled});
+        await loadAi();
+      } catch (e) {
+        input.checked = !enabled;
+        estado($("ai-status"), "No se pudo cambiar el acceso. " + e, "error");
+      }
+    }));
+  }
+  $("ai-client").addEventListener("change", aiCommand);
+  $("ai-copy").addEventListener("click", () => ocupado($("ai-copy"), async () => {
+    try {
+      await invoke("copy_text", { text: $("ai-command").textContent });
+      estado($("ai-copy-status"), "Copiado al portapapeles.", "ok");
+    } catch (e) {
+      estado($("ai-copy-status"), "No se pudo copiar. " + e, "error");
+    }
+  }));
+}
+
 // ── Avisos: detalle y horarios de silencio ──────────────
 const DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 let detalleAvisos = "all";
@@ -1347,6 +1454,7 @@ async function refresh({ foco = null } = {}) {
   // Una respuesta que llega después de otra más nueva ya no vale.
   if (turno !== turnoRefresco) return;
   cuentas = lista;
+  seguro('acceso a cuentas', aiAccounts);
   $("accounts-loading").hidden = true;
   $("accounts-error").hidden = true;
   pintarCuentas();
@@ -1887,6 +1995,7 @@ async function recargarTodo() {
     loadIconPicker(),
     loadFolders(),
     loadToggles(),
+    loadAi(),
     loadNotifications(),
   ]);
   if (diagnosticoPedido) {
@@ -1905,6 +2014,7 @@ async function recargarTodo() {
   seguro("carpetas", initFolders);
   seguro("interruptores", initToggles);
   seguro("avisos", initNotifications);
+  seguro("integración con IA", initAi);
   seguro("copia", initPrefs);
   seguro("diagnóstico", initDiagnostics);
   seguro("acerca de", initAbout);
@@ -1925,6 +2035,7 @@ async function recargarTodo() {
   loadTheme();
   loadFolders();
   loadToggles();
+  loadAi();
   loadNotifications();
   loadAbout();
   loadIconPicker();
