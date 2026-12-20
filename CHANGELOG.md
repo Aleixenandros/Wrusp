@@ -4,7 +4,7 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
-## [0.5.0] — 2026-12-20
+## [0.5.1] — 2026-12-20
 
 ### Añadido
 
@@ -15,6 +15,14 @@ Los enlaces de descarga de cada versión están en [Releases](https://github.com
 ### Alcance y privacidad
 
 - **Solo se consultan los datos que WhatsApp Web tiene cargados.** Los resultados son parciales. Si falta un chat, ábrelo en Wrusp. Las consultas no cambian de conversación, no envían mensajes ni crean una copia del historial. Cada cuenta nueva empieza sin permiso y las exportaciones de preferencias excluyen estos permisos.
+
+### Corregido
+
+- **Conexión de Codex en Linux.** Si un asistente inicia Wrusp sin la variable de entorno `XDG_RUNTIME_DIR`, Wrusp localiza el canal en el directorio privado de la sesión y comprueba su propietario y sus permisos.
+
+## [0.5.0] — 2026-12-20
+
+- La publicación de esta etiqueta se detuvo antes de distribuir paquetes al comprobar la conexión con Codex. Las novedades se publican en la 0.5.1.
 
 ## [0.4.28] — 2026-12-14
 

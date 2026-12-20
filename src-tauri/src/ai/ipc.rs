@@ -15,8 +15,29 @@ const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
 
+// Algunos clientes MCP, entre ellos Codex, solo heredan un subconjunto del
+// entorno. Recuperar la ruta de sesión de Linux si falta XDG_RUNTIME_DIR.
+// El propietario y el modo del directorio y del socket siguen comprobándose.
+#[cfg(target_os = "linux")]
+fn runtime_dir(explicit: Option<PathBuf>, standard: PathBuf) -> Option<PathBuf> {
+    explicit.or_else(|| {
+        use std::os::unix::fs::MetadataExt;
+        let meta = standard.symlink_metadata().ok()?;
+        // SAFETY: geteuid solo consulta la identidad efectiva.
+        let uid = unsafe { libc::geteuid() };
+        (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0).then_some(standard)
+    })
+}
+
 fn path(channel: Channel) -> io::Result<PathBuf> {
-    let base = dirs::runtime_dir()
+    let runtime = dirs::runtime_dir();
+    #[cfg(target_os = "linux")]
+    let runtime = {
+        // SAFETY: geteuid solo consulta la identidad efectiva.
+        let uid = unsafe { libc::geteuid() };
+        runtime_dir(runtime, PathBuf::from(format!("/run/user/{uid}")))
+    };
+    let base = runtime
         .or_else(dirs::data_local_dir)
         .filter(|p| p.is_absolute())
         .ok_or(io::ErrorKind::NotFound)?;
@@ -282,6 +303,27 @@ pub(super) fn attach_console() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn minimal_environment_only_uses_a_private_owned_directory() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("wrusp-runtime-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let custom = root.join("custom");
+        assert_eq!(
+            runtime_dir(Some(custom.clone()), root.clone()),
+            Some(custom)
+        );
+        assert_eq!(runtime_dir(None, root.clone()), Some(root.clone()));
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runtime_dir(None, root.clone()).is_none());
+        std::fs::remove_dir(&root).unwrap();
+        assert!(runtime_dir(None, root).is_none());
+    }
+
     #[tokio::test]
     async fn rejects_oversized_or_truncated_frames() {
         for data in [vec![0, 0, 0, 0], vec![255; 4], vec![0, 0, 0, 20, 1]] {
