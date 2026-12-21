@@ -4,6 +4,13 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.6.0] — 2026-12-21
+
+### Añadido
+
+- **Adjuntos en MCP y CLI.** En Ajustes → Integración con IA puedes permitir por cuenta imágenes, vídeos, audios y notas de voz, y documentos. Los cuatro permisos empiezan apagados incluso al actualizar. Desmarcar la cuenta borra sus permisos de adjuntos.
+- **Consulta y lectura por separado.** Los mensajes incluyen el tipo de archivo y su descripción. Usa `wrusp media` o la herramienta MCP `read_media` para pedir un archivo cargado de hasta 64 MiB o una miniatura disponible. Se excluyen los mensajes temporales y de visualización única.
+
 ## [0.5.1] — 2026-12-20
 
 ### Añadido

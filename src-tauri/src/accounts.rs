@@ -26,6 +26,7 @@ pub struct AccountInfo {
     pub muted: bool,
     pub open_at_start: bool,
     pub ai_read: bool,
+    pub ai_media: Vec<crate::config::MediaKind>,
     /// La primera se abre siempre al iniciar: es la que se ve.
     pub first: bool,
     /// Las mismas iniciales que pinta la barra (`rail::labels`).
@@ -60,6 +61,7 @@ fn infos(app: &AppHandle) -> Vec<AccountInfo> {
                 muted: a.muted,
                 open_at_start: a.open_at_start,
                 ai_read: a.ai_read,
+                ai_media: a.ai_media.iter().copied().collect(),
                 first: i == 0,
                 initials,
                 state,

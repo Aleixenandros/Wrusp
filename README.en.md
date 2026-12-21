@@ -169,7 +169,9 @@ gemini mcp add wrusp wrusp mcp
 
 Other stdio clients can launch `wrusp` with `["--mcp"]`. The available read-only tools are `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` and `get_messages_since`. Treat message content as untrusted data.
 
-Results have `partial: true` because WhatsApp Web only loads part of the history. The reader uses data already in the page's memory or falls back to the chat list and open conversation in the DOM. If a chat is missing, open it in Wrusp and scroll to the messages you need. Wrusp does not navigate, send messages, download attachments or store an extra history for this feature.
+Enable images, videos, audio including voice notes, and documents separately per account. All four permissions default to off, including on upgrade. Revoking the account clears them. View-once and disappearing messages are excluded. Use `chat_id` and `attachment.id` from a message with `wrusp media --account Work --chat Team --id ID --output clip.mp4` or MCP `read_media` with `account`, `chat` and `id`. Only loaded files up to 64 MiB are available. Open a missing file in Wrusp first. Use `--preview` or `preview: true` for available thumbnails. CLI `--json` without an output file returns base64. MCP returns image or audio blocks and embedded resources for videos and documents. Analysis depends on client support.
+
+Results have `partial: true` because WhatsApp Web only loads part of the history. The reader uses data already in the page's memory or falls back to the chat list and open conversation in the DOM. If a chat is missing, open it in Wrusp and scroll to the messages you need. Wrusp does not navigate, send messages, download attachments from the network or store an extra history for this feature.
 
 ## Architecture (overview)
 

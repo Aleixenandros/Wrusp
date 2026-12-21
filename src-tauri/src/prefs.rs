@@ -895,6 +895,9 @@ mod tests {
         cfg.ai_cli = true;
         cfg.ai_mcp = true;
         cfg.accounts[0].ai_read = true;
+        cfg.accounts[0]
+            .ai_media
+            .insert(crate::config::MediaKind::Video);
         cfg.download_dir = "/home/alguien/Descargas".into();
         cfg.log_dir = "/home/alguien/registros".into();
         cfg.temp_dir = "/var/tmp/alguien".into();
@@ -907,6 +910,7 @@ mod tests {
             "ai_cli",
             "ai_mcp",
             "ai_read",
+            "ai_media",
             "alguien",
             "download_dir",
             "log_dir",

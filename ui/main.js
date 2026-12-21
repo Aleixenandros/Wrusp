@@ -521,16 +521,16 @@ function aiScope() {
 function aiAccounts() {
   const list = $("ai-accounts");
   const focus = list.contains(document.activeElement) ? document.activeElement.value : null;
-  list.replaceChildren(...(cuentas || []).map((a) => {
+  function choice(a, title, kind = null) {
     const row = document.createElement("label");
     row.className = "choice";
     const input = document.createElement("input");
     input.type = "checkbox";
-    input.value = a.id;
-    input.checked = !!a.aiRead;
+    input.value = kind ? a.id + ":" + kind : a.id;
+    input.checked = kind ? !!a.aiMedia?.includes(kind) : !!a.aiRead;
     const label = document.createElement("span");
-    label.textContent = a.name;
-    if (cuentas.some((other) => other.id !== a.id && other.name === a.name)) {
+    label.textContent = title;
+    if (!kind && cuentas.some((other) => other.id !== a.id && other.name === a.name)) {
       const id = document.createElement("small");
       id.textContent = a.id;
       label.appendChild(id);
@@ -538,7 +538,7 @@ function aiAccounts() {
     input.addEventListener("change", () => ocupado(input, async () => {
       const enabled = input.checked;
       try {
-        await invoke("set_ai_account", { id: a.id, enabled });
+        await invoke("set_ai_account", { id: a.id, enabled, kind });
         estado($("ai-account-status"), "");
         await refresh();
       } catch (e) {
@@ -548,6 +548,21 @@ function aiAccounts() {
     }));
     row.append(input, label);
     return row;
+  }
+  list.replaceChildren(...(cuentas || []).map((a) => {
+    const group = document.createElement("div");
+    const account = choice(a, a.name);
+    group.append(account);
+    if (a.aiRead) {
+      const options = document.createElement("div");
+      options.className = "ai-media";
+      options.setAttribute("role", "group");
+      options.setAttribute("aria-label", "Adjuntos de " + account.textContent);
+      options.append(choice(a, "Imágenes", "image"), choice(a, "Vídeos", "video"),
+        choice(a, "Audios y notas de voz", "audio"), choice(a, "Documentos", "document"));
+      group.append(options);
+    }
+    return group;
   }));
   if (focus) [...list.querySelectorAll("input")].find((c) => c.value === focus)?.focus();
   aiScope();

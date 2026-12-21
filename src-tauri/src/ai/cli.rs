@@ -1,8 +1,9 @@
 //! Con argumentos de consulta el proceso termina aquí, sin arrancar GTK.
-use super::{ipc, mcp, Action, Channel, Error, Params, Request};
+use super::{ipc, mcp, media, Action, Channel, Error, Params, Reply, Request};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -30,8 +31,26 @@ enum Command {
     Groups(List),
     /// Conversaciones con mensajes pendientes.
     Unread(Page),
-    /// Lee los textos cargados de un chat, del más antiguo al más reciente.
+    /// Lee textos y adjuntos permitidos de un chat, del más antiguo al más reciente.
     Read(Messages),
+    /// Obtiene un adjunto cargado. Usa --output para guardarlo o --json para recibirlo en base64.
+    Media {
+        /// Id o nombre exacto de la cuenta.
+        #[arg(long)]
+        account: Option<String>,
+        /// Id o nombre exacto del chat.
+        #[arg(long)]
+        chat: String,
+        /// Id del adjunto que aparece en read, search o since.
+        #[arg(long)]
+        id: String,
+        /// Pide la miniatura de una imagen o vídeo en lugar del archivo completo.
+        #[arg(long)]
+        preview: bool,
+        /// Guarda en un fichero nuevo. Con --json devuelve solo metadatos y ruta.
+        #[arg(long, short, required_unless_present = "json")]
+        output: Option<PathBuf>,
+    },
     /// Busca una frase literal en los textos cargados de la cuenta o del chat indicado.
     Search {
         query: String,
@@ -136,6 +155,22 @@ impl Command {
             ),
             Self::Unread(page) => (GetUnread, page.into()),
             Self::Read(filters) => (ReadChat, filters.into()),
+            Self::Media {
+                account,
+                chat,
+                id,
+                preview,
+                ..
+            } => (
+                ReadMedia,
+                Params {
+                    account,
+                    chat: Some(chat),
+                    id: Some(id),
+                    preview,
+                    ..Params::default()
+                },
+            ),
             Self::Search { query, filters } => (
                 SearchMessages,
                 Params {
@@ -204,15 +239,41 @@ fn render(data: &Value) -> String {
         }
     } else if let Some(messages) = data["messages"].as_array() {
         for m in messages {
-            let _ = writeln!(
+            let _ = write!(
                 output,
-                "[{}] {} · {}: {}",
+                "[{}] {} · {}: ",
                 plain(&m["timestamp"]),
                 plain(&m["chat"]),
-                plain(&m["sender"]),
-                plain(&m["text"])
+                plain(&m["sender"])
             );
+            if let Some(a) = m.get("attachment") {
+                let kind = match a["kind"].as_str() {
+                    Some("image") => "Imagen",
+                    Some("video") => "Vídeo",
+                    Some("audio") if a["voice_note"] == true => "Nota de voz",
+                    Some("audio") => "Audio",
+                    _ => "Documento",
+                };
+                let state = if a["available"] == true {
+                    "cargado"
+                } else if a["preview_available"] == true {
+                    "solo miniatura"
+                } else {
+                    "sin cargar"
+                };
+                let _ = write!(output, "[{kind} · {state} · id {}] ", plain(&a["id"]));
+                if a["filename"].is_string() {
+                    let _ = write!(output, "{} ", plain(&a["filename"]));
+                }
+            }
+            let _ = writeln!(output, "{}", plain(&m["text"]));
         }
+    } else if data["path"].is_string() {
+        return format!(
+            "Guardado en {} ({} bytes)",
+            plain(&data["path"]),
+            data["size"]
+        );
     } else {
         return format!(
             "Wrusp {} · {} cuentas autorizadas · solo lectura",
@@ -230,6 +291,36 @@ fn render(data: &Value) -> String {
         let _ = writeln!(output, "Hay más resultados. Usa --offset {offset}.");
     }
     output.trim_end().into()
+}
+
+// La ruta solo la conoce el cliente de terminal. Ni la página ni el servidor
+// eligen el destino, aunque un adjunto lleve un nombre con rutas relativas.
+fn save(media: media::Media, path: Option<&Path>) -> Reply {
+    let mut result = media.metadata;
+    if let Some(path) = path {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let error = || {
+            Error::new(
+                "write_failed",
+                "No se pudo guardar el archivo. Usa una ruta nueva con permisos de escritura.",
+            )
+        };
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| error())?;
+        use base64::prelude::*;
+        let mut decoded = base64::read::DecoderReader::new(media.data.as_bytes(), &BASE64_STANDARD);
+        let size = io::copy(&mut decoded, &mut file).map_err(|_| error())?;
+        if result["size"] != size {
+            return Err(error());
+        }
+        file.persist_noclobber(path).map_err(|_| error())?;
+        result["path"] = json!(path.to_string_lossy());
+    } else {
+        result["data"] = Value::String(media.data);
+    }
+    Ok(result)
 }
 
 fn fail(err: Error, json_output: bool) -> ! {
@@ -266,10 +357,19 @@ pub fn run_if_requested() {
         .enable_all()
         .build()
         .unwrap_or_else(|_| fail(Error::unavailable(), cli.json));
+    let path = match &cli.command {
+        Command::Media { output, .. } => output.clone(),
+        _ => None,
+    };
     if let Some(request) = cli.command.request() {
-        let reply = runtime
-            .block_on(ipc::ask(Channel::Cli, &request))
-            .unwrap_or_else(|e| fail(e, cli.json));
+        let reply = if request.action == Action::ReadMedia {
+            runtime
+                .block_on(media::retrieve(Channel::Cli, request))
+                .and_then(|item| save(item, path.as_deref()))
+        } else {
+            runtime.block_on(ipc::ask(Channel::Cli, &request))
+        }
+        .unwrap_or_else(|e| fail(e, cli.json));
         let out = if cli.json {
             reply.to_string()
         } else {

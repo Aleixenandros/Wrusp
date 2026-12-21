@@ -3,6 +3,7 @@
 mod cli;
 mod ipc;
 mod mcp;
+mod media;
 mod reader;
 
 use crate::config::{self, ConfigState};
@@ -78,6 +79,7 @@ enum Action {
     ReadChat,
     GetMessagesSince,
     SearchMessages,
+    ReadMedia,
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -91,6 +93,10 @@ struct Params {
     limit: Option<u16>,
     offset: u32,
     unread: bool,
+    id: Option<String>,
+    preview: bool,
+    // Posición interna del transporte local. No se publica en la CLI ni en MCP.
+    byte_offset: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -113,7 +119,7 @@ impl Request {
         use Action::*;
         let p = &self.params;
         let action = self.action;
-        for value in [&p.account, &p.chat, &p.query].into_iter().flatten() {
+        for value in [&p.account, &p.chat, &p.query, &p.id].into_iter().flatten() {
             if value.trim().is_empty() || value.len() > 1024 || value.contains('\0') {
                 return Err(Error::invalid(
                     "El nombre o texto está vacío, es demasiado largo o contiene un carácter nulo.",
@@ -138,6 +144,29 @@ impl Request {
         }
         if p.chat.is_some() && p.current {
             return Err(Error::invalid("Elige un chat o la conversación actual."));
+        }
+        if action == ReadMedia {
+            if p.chat.is_none()
+                || p.id.is_none()
+                || p.current
+                || p.limit.is_some()
+                || p.offset != 0
+                || p.unread
+                || p.query.is_some()
+                || p.since.is_some()
+                || p.byte_offset >= media::MAX_BYTES
+                || !p.byte_offset.is_multiple_of(media::CHUNK)
+            {
+                return Err(Error::invalid(
+                    "Indica el chat y el id del adjunto, sin filtros de mensajes.",
+                ));
+            }
+            return Ok(());
+        }
+        if p.id.is_some() || p.preview || p.byte_offset != 0 {
+            return Err(Error::invalid(
+                "Estos parámetros son exclusivos de los adjuntos.",
+            ));
         }
         if action == ReadChat && p.chat.is_none() && !p.current {
             return Err(Error::invalid(
@@ -256,7 +285,12 @@ pub fn set_ai_enabled(app: AppHandle, channel: &str, enabled: bool) -> Result<()
 }
 
 #[tauri::command]
-pub fn set_ai_account(app: AppHandle, id: &str, enabled: bool) -> Result<(), String> {
+pub fn set_ai_account(
+    app: AppHandle,
+    id: &str,
+    enabled: bool,
+    kind: Option<config::MediaKind>,
+) -> Result<(), String> {
     let services = app.state::<Mutex<Services>>();
     let _guard = services.lock().unwrap();
     config::mutate(&app, |cfg| {
@@ -265,9 +299,31 @@ pub fn set_ai_account(app: AppHandle, id: &str, enabled: bool) -> Result<(), Str
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or("La cuenta ya no existe")?;
-        account.ai_read = enabled;
-        Ok(())
+        change_permission(account, enabled, kind)
     })
+}
+
+fn change_permission(
+    account: &mut config::Account,
+    enabled: bool,
+    kind: Option<config::MediaKind>,
+) -> Result<(), String> {
+    if let Some(kind) = kind {
+        if !account.ai_read {
+            return Err("Primero permite la lectura de la cuenta".into());
+        }
+        if enabled {
+            account.ai_media.insert(kind);
+        } else {
+            account.ai_media.remove(&kind);
+        }
+    } else {
+        if !enabled || !account.ai_read {
+            account.ai_media.clear();
+        }
+        account.ai_read = enabled;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -278,11 +334,30 @@ mod tests {
         let old: config::AppConfig =
             serde_json::from_str(r#"{"accounts":[{"id":"a","name":"Trabajo"}]}"#).unwrap();
         assert!(!old.accounts[0].ai_read);
+        assert!(old.accounts[0].ai_media.is_empty());
+        let upgraded: config::Account =
+            serde_json::from_str(r#"{"id":"a","name":"Personal","ai_read":true}"#).unwrap();
+        assert!(upgraded.ai_read && upgraded.ai_media.is_empty());
         assert!(!config::Account::new("b", "Personal").ai_read);
         for cfg in [old, config::AppConfig::default()] {
             assert!(!Channel::Cli.enabled(&cfg));
             assert!(!Channel::Mcp.enabled(&cfg));
         }
+    }
+
+    #[test]
+    fn media_permissions_are_separate_and_reset_when_revoking_account() {
+        use config::MediaKind::*;
+        let mut a = config::Account::new("a", "Personal");
+        assert!(change_permission(&mut a, true, Some(Video)).is_err());
+        change_permission(&mut a, true, None).unwrap();
+        change_permission(&mut a, true, Some(Video)).unwrap();
+        change_permission(&mut a, true, Some(Image)).unwrap();
+        change_permission(&mut a, false, Some(Image)).unwrap();
+        assert_eq!(a.ai_media.iter().copied().collect::<Vec<_>>(), [Video]);
+        change_permission(&mut a, false, None).unwrap();
+        change_permission(&mut a, true, None).unwrap();
+        assert!(a.ai_media.is_empty());
     }
 
     #[test]
@@ -295,6 +370,9 @@ mod tests {
             r#"{"action":"get_messages_since","params":{"since":"2026-02-29"}}"#,
             r#"{"action":"search_messages","params":{"query":" "}}"#,
             r#"{"action":"status","params":{"account":"A"}}"#,
+            r#"{"action":"read_media","params":{"id":"m"}}"#,
+            r#"{"action":"read_media","params":{"chat":"A","id":"m","byte_offset":1}}"#,
+            r#"{"action":"read_chat","params":{"chat":"A","preview":true}}"#,
         ] {
             assert!(serde_json::from_str::<Request>(raw)
                 .unwrap()

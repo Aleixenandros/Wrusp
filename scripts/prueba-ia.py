@@ -4,6 +4,7 @@
 Ejecutar con dbus-run-session -- scripts/prueba-ia.py. Necesita pantalla.
 No usa cuentas reales, red exterior, perfiles ni ajustes del usuario.
 """
+import base64
 import contextlib
 import http.server
 import json
@@ -42,6 +43,18 @@ const msgs = [
   {type:"chat", t:1797771600, body:"EXCLUIDO",isViewOnce:true},
   {type:"image", body:"EXCLUIDO"}
 ];
+const file = (id,type,mimetype,mediaData,extra={}) => ({
+ id:{_serialized:id,remote:"1@g.us"},type,mimetype,mediaData,t:1797771630, ...extra
+});
+const video = new Blob([new Uint8Array(900001).fill(42)],{type:"video/mp4"});
+msgs.push(
+ file("foto","image","image/png",{mediaBlob:{getBlob:()=>new Blob(["foto"])}},{caption:"Vista del monte"}),
+ file("clip","video","video/mp4",{renderableUrl:URL.createObjectURL(video)},{duration:7,body:"/9j/AA=="}),
+ file("nota","ptt","audio/ogg; codecs=opus",{mediaBlob:new Blob(["voz"])}),
+ file("pdf","document","application/pdf",{mediaBlob:new Blob(["pdf"])},{filename:"informe.pdf"}),
+ file("once","image","image/png",{isViewOnce:true,mediaBlob:new Blob(["EXCLUIDO"])},{caption:"EXCLUIDO"}),
+ file("remoto","video","video/mp4",{renderableUrl:"https://example.invalid/test"})
+);
 const model = (id,name,other) => ({id:{_serialized:id},formattedTitle:name,
   msgs:{getModelsArray:()=>msgs},...other});
 const models = [
@@ -84,7 +97,7 @@ def run(env, *args, code=0):
 
 
 @contextlib.contextmanager
-def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False):
+def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, media=()):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = os.environ.copy()
@@ -100,6 +113,8 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False):
         if not defaults:
             cfg.update(ai_cli=cli, ai_mcp=mcp)
             cfg["accounts"][0]["ai_read"] = grant
+            if media:
+                cfg["accounts"][0]["ai_media"] = list(media)
         (root / "data/wrusp").mkdir()
         (root / "data/wrusp/config.json").write_text(json.dumps(cfg))
         server.loaded.clear()
@@ -127,7 +142,7 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False):
             assert text not in logs, "Contenido del chat en el registro"
 
 
-def test_mcp(env):
+def test_mcp(env, media=False):
     with subprocess.Popen([BIN, "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True) as proc:
         def rpc(num, method, **params):
@@ -150,7 +165,13 @@ def test_mcp(env):
             assert hello["result"]["serverInfo"]["name"] == "wrusp", hello
             rpc(None,"notifications/initialized")
             tools = rpc(2,"tools/list")["result"]["tools"]
-            assert len(tools) == 8 and all(t["annotations"]["readOnlyHint"] for t in tools)
+            assert len(tools) == 9 and all(t["annotations"]["readOnlyHint"] for t in tools)
+            if media:
+                for num,(key,block) in enumerate([("foto","image"),("nota","audio"),("pdf","resource"),("clip","resource")],10):
+                    reply = rpc(num,"tools/call",name="read_media",arguments={"chat":"Familia","id":key})["result"]
+                    assert reply["content"][1]["type"] == block, key
+                    assert "data" not in reply["structuredContent"]
+                return
             result = rpc(3,"tools/call", name="read_chat",
                          arguments={"account":"Trabajo","chat":"Familia","limit":1})["result"]
             assert result["structuredContent"]["messages"][0]["text"] == "Presupuesto final", result
@@ -217,6 +238,25 @@ def main():
             assert len(run(env,"since","2026-12-20","--chat","Familia","--json")["messages"]) == 1
             test_mcp(env)
             print("Bien · dos interfaces, modelos cargados, duplicados, búsqueda y paginación")
+            run(env,"media","--chat","Familia","--id","foto","--json",code=4)
+        with app(server,models=True,cli=True,media=["video"]) as env:
+            args = ["media","--chat","Familia","--json","--id"]
+            run(env,*args,"foto",code=4)
+            assert run(env,*args,"remoto",code=1)["error"]["code"] == "media_missing"
+            assert run(env,*args,"clip","--preview")["preview"]
+            path = Path(env["XDG_DATA_HOME"]) / "copia"
+            run(env,*args,"clip","--output",path)
+            assert path.read_bytes() == bytes([42])*900001
+            run(env,*args,"clip","--output",path,code=1)
+            assert "monte" not in run(env,"read","--chat","Familia")
+            print("Bien · permisos por tipo, miniatura y vídeo por bloques sin sobrescribir")
+        with app(server,models=True,cli=True,mcp=True,media=["image","video","audio","document"]) as env:
+            run(env,"media","--chat","Familia","--id","once","--json",code=1)
+            assert base64.b64decode(run(env,"media","--chat","Familia","--id","foto","--json")["data"]) == b"foto"
+            for word in ("monte","informe"):
+                assert len(run(env,"search",word,"--json")["messages"]) == 1
+            test_mcp(env,media=True)
+            print("Bien · cuatro tipos por MCP, descripciones y exclusión de visualización única")
         server.shutdown()
 
 

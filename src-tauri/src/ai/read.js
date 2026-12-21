@@ -1,6 +1,6 @@
-// Función autocontenida para eval_with_callback. Solo devuelve texto y
-// metadatos seleccionados. No instala observadores, no abre conversaciones,
-// no carga historial ni hace peticiones de red.
+// Función autocontenida para eval_with_callback. En read_media el resultado
+// intermedio lo consume media.js dentro de la página. No se abre ningún chat,
+// no se carga historial ni se solicitan archivos a WhatsApp.
 (function readWrusp(request, origin) {
   "use strict";
   const {action, params: p} = request;
@@ -95,13 +95,85 @@
   }
 
   const messages = [];
-  function add(chat, text, outgoing, author, date) {
-    if (typeof text !== "string" || !text.trim() || (needle && !text.toLowerCase().includes(needle))) return;
+  function add(chat, text, outgoing, author, date, attachment) {
+    if (typeof text !== "string" || (!attachment && !text.trim())) return;
+    if (needle && !text.toLowerCase().includes(needle) &&
+        !attachment?.filename?.toLowerCase().includes(needle)) return;
     if (!date || !Number.isFinite(date.getTime())) date = null;
     if (p.since && (!date || localDay(date) < p.since)) return;
     messages.push({chat_id: chat.id, chat:chat.name, text, outgoing, sender: outgoing ? "Yo" :
       (typeof author === "string" && author) || (chat.group ? "Participante" : chat.name),
-      timestamp: date?.toISOString() || null});
+      timestamp: date?.toISOString() || null, attachment});
+  }
+
+  const kinds = new Map([["image","image"],["sticker","image"],["video","video"],["ptv","video"],
+    ["audio","audio"],["ptt","audio"],["document","document"]]);
+  const messageId = m => keyOf(m.id) || m.id?.id;
+  const excluded = (m,chat) => m.isViewOnce || m.isViewOnceV2 || m.mediaData?.isViewOnce ||
+    m.isEphemeral || m.ephemeralDuration > 0 || m.isRevoked || m.isStatus ||
+    (m.id?.remote && keyOf(m.id.remote) !== chat.id);
+
+  function mediaSource(m, read) {
+    const data = m.mediaData;
+    const opaque = data?.mediaBlob;
+    const blob = opaque instanceof Blob ? opaque : opaque?.getBlob?.();
+    if (blob instanceof Blob) return blob;
+    // Solo la caché en memoria de la página. No se devuelve su clave.
+    const hash = data?.filehash || m.filehash;
+    if (hash) {
+      try {
+        const cache = window.require("WAWebMediaInMemoryBlobCache")?.InMemoryMediaBlobCache;
+        if (cache?.has(hash)) {
+          if (!read) return true;
+          const cached = cache.get(hash);
+          if (cached instanceof Blob) return cached;
+        }
+      } catch { /* queda la URL local del objeto */ }
+    }
+    const url = data?.renderableUrl;
+    return typeof url === "string" && url.startsWith("blob:" + origin + "/") ? url : null;
+  }
+
+  function describe(m,kind) {
+    const data = m.mediaData;
+    const number = n => Number.isSafeInteger(+n) && +n > 0 ? +n : null;
+    const filename = m.filename || data?.filename;
+    const mime = (m.mimetype || data?.mimetype || "").split(";")[0].trim().toLowerCase();
+    // El cuerpo de un adjunto suele ser una miniatura en base64, jamás texto.
+    const preview = (kind === "image" || kind === "video") && (data?.preview || m.body);
+    const hasPreview = typeof preview === "string" && preview.length <= 1024*1024 &&
+      /^(?:\/9j\/|iVBORw0KGgo)/.test(preview);
+    const source = mediaSource(m,action === "read_media");
+    const attachment = {
+      id:messageId(m), kind, mime_type:mime || "application/octet-stream",
+      filename:typeof filename === "string" ? filename.slice(0,512) : null,
+      size:number(m.size || data?.size || source?.size), duration:number(m.duration || data?.duration),
+      voice_note:m.type === "ptt", available:!!source, preview_available:hasPreview
+    };
+    return {attachment, source, preview:hasPreview ? preview : null};
+  }
+
+  function addModel(chat, message) {
+    if (excluded(message,chat)) return;
+    let text = message.body, attachment;
+    if (message.type !== "chat") {
+      const kind = kinds.get(message.type);
+      if (!request.media.includes(kind) || !messageId(message)) return;
+      attachment = describe(message,kind).attachment;
+      text = typeof message.caption === "string" ? message.caption : "";
+    }
+    const date = typeof message.t === "number" ? new Date(message.t * 1000) : null;
+    add(chat,text,!!(message.id?.fromMe ?? message.fromMe),
+      message.notifyName || keyOf(message.author),date,attachment);
+  }
+
+  function readMedia(chat) {
+    const list = chat.model.msgs?.getModelsArray?.() || [];
+    const matches = list.slice(-30000).filter(m => messageId(m) === p.id);
+    if (matches.length !== 1 || excluded(matches[0],chat)) return {error:"not_loaded"};
+    const kind = kinds.get(matches[0].type);
+    if (!kind || !request.media.includes(kind)) return {error:"media_denied"};
+    return {chat_id:chat.id, ...describe(matches[0],kind)};
   }
 
   function readPanel(chat) {
@@ -109,8 +181,23 @@
         bar?.querySelector(protectedItem)) return false;
     const rows = main.querySelectorAll('.message-in, .message-out, [data-id^="true_"], [data-id^="false_"]');
     const seen = new Set();
+    // Solo enriquecer filas visibles cuyo id completo coincide. Sin modelo
+    // no se puede descartar con fiabilidad la visualización única.
+    const models = new Map();
+    for (const m of chat.model?.msgs?.getModelsArray?.()?.slice(-30000) || []) {
+      const key = keyOf(m.id);
+      if (key) models.set(key,m);
+    }
     for (const row of rows) {
-      if (row.querySelector(protectedItem) || row.closest('[hidden], [aria-hidden="true"]')) continue;
+      const wrapper = row.closest("[data-id]") || row;
+      if (wrapper.querySelector(protectedItem) || row.closest('[hidden], [aria-hidden="true"]')) continue;
+      const model = models.get(wrapper.getAttribute("data-id"));
+      if (model && (model.type !== "chat" || excluded(model,chat))) {
+        if (!seen.has(model)) addModel(chat,model);
+        seen.add(model);
+        continue;
+      }
+      if (!model && wrapper.querySelector('video, audio, img[src]:not([alt]), [data-icon*="video"], [data-icon*="document"], [data-testid*="image-thumb"]')) continue;
       const content = row.matches("[data-pre-plain-text]") ? row : row.querySelector("[data-pre-plain-text]");
       if (!content || seen.has(content)) continue;
       seen.add(content);
@@ -127,14 +214,7 @@
   function readModels(chat, budget) {
     const messages = chat.model.msgs?.getModelsArray?.();
     if (!Array.isArray(messages)) return 0;
-    for (const message of messages.slice(-budget)) {
-      if (message.type !== "chat" || message.isViewOnce || message.isViewOnceV2 || message.isEphemeral ||
-          message.ephemeralDuration > 0 || message.isRevoked || message.isStatus) continue;
-      if (message.id?.remote && keyOf(message.id.remote) !== chat.id) continue;
-      const date = typeof message.t === "number" ? new Date(message.t * 1000) : null;
-      add(chat,message.body,!!(message.id?.fromMe ?? message.fromMe),
-        message.notifyName || keyOf(message.author),date);
-    }
+    for (const message of messages.slice(-budget)) addModel(chat,message);
     return Math.min(messages.length,budget);
   }
 
@@ -153,12 +233,14 @@
 
     // Para el chat actual solo se lee el panel abierto. Nunca elegir una
     // conversación homónima de la colección por el título del encabezado.
+    if (source === "dom" && action === "read_media") return {error:"not_loaded"};
     if (p.current || source === "dom") {
       if (!header) return {error: "no_chat"};
       if (p.chat && header !== p.chat) return {error:"not_loaded"};
       if (protectedNames.has(header)) return {error:"protected"};
       if (!p.current && chats.filter(c => c.name === header).length > 1) return {error:"ambiguous"};
-      const panel = {id:header,name:header,group:null};
+      const matching = chats.filter(c => c.name === header);
+      const panel = matching.length === 1 ? matching[0] : {id:header,name:header,group:null};
       if (!readPanel(panel)) return {error:"not_loaded"};
       source = "dom";
     } else {
@@ -169,6 +251,7 @@
         if (selected.length > 1) return {error:"ambiguous"};
         if (selected.length === 0) return {error:"not_loaded"};
       }
+      if (action === "read_media") return readMedia(selected[0]);
       let budget = 30000;
       let loaded = 0;
       for (const chat of selected) {

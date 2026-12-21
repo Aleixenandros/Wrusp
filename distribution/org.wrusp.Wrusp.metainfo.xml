@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-21">
+      <description>
+        <p>Permite por cuenta la lectura de imágenes, vídeos, audios y documentos cargados en WhatsApp Web desde la terminal o un asistente MCP. Los permisos de adjuntos vienen desactivados.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-20">
       <description>
         <p>Consulta los chats y mensajes de texto cargados en WhatsApp Web desde la terminal o un asistente compatible con MCP. Ambas interfaces son de solo lectura y vienen apagadas. En Ajustes puedes activar cada una por separado y elegir qué cuentas permitir.</p>

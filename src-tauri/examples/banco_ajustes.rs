@@ -823,7 +823,8 @@ const INTEGRACION_IA: &str = r##"
 escenario(async (pruebas) => {
   abrirPanel('ia');
   const cli = $id('ai-cli'), mcp = $id('ai-mcp');
-  const permisos = () => [...$id('ai-accounts').querySelectorAll('input')];
+  const permisos = () => [...$id('ai-accounts').querySelectorAll(':scope > div > label input')];
+  const medios = () => [...$id('ai-accounts').querySelectorAll('.ai-media input')];
   pruebas.push(['ambas interfaces se inician apagadas', !cli.checked && !mcp.checked && !cli.disabled && !mcp.disabled]);
   pruebas.push(['sin cuentas autorizadas por defecto', permisos().length === 2 && permisos().every(c => !c.checked)]);
   pruebas.push(['los nombres de cuenta no son HTML', !$id('ai-accounts').querySelector('b')]);
@@ -833,11 +834,18 @@ escenario(async (pruebas) => {
   permisos()[1].click();
   await espera(100);
   pruebas.push(['solo se permite la elegida', !permisos()[0].checked && permisos()[1].checked && pedidos('set_ai_account')[0]?.args.id === 'a2']);
+  pruebas.push(['autorizar textos deja los cuatro tipos de archivo apagados', medios().length === 4 && medios().every(c => !c.checked)]);
+  medios()[1].click();
+  await espera(100);
+  pruebas.push(['se activan solo los vídeos de Trabajo', medios().filter(c => c.checked).length === 1 && medios()[1].checked && pedidos('set_ai_account')[1].args.kind === 'video']);
   banco.falla.set_ai_enabled = 'disco lleno';
   mcp.click();
   await espera(100);
   pruebas.push(['si falla el guardado queda apagado y se explica', !mcp.checked && texto('ai-status').includes('disco lleno')]);
   banco.falla.set_ai_account = 'bloqueada';
+  medios()[0].click();
+  await espera(100);
+  pruebas.push(['se revierte el adjunto si falla el guardado', !medios()[0].checked && medios()[1].checked]);
   permisos()[0].click();
   await espera(100);
   pruebas.push(['si falla un permiso se revierte', !permisos()[0].checked && texto('ai-account-status').includes('bloqueada')]);
@@ -1138,7 +1146,11 @@ fn escenarios() -> Vec<Escenario> {
          banco.responde.set_ai_enabled = ({channel,enabled}) => {
            access[channel] = enabled; access[channel + 'Running'] = enabled;
          };
-         banco.responde.set_ai_account = ({id,enabled}) => { banco.cuentas.find(a => a.id === id).aiRead = enabled; };",
+         banco.responde.set_ai_account = ({id,enabled,kind}) => {
+           const a = banco.cuentas.find(a => a.id === id);
+           if (kind) a.aiMedia = enabled ? [kind] : [];
+           else { a.aiRead = enabled; a.aiMedia = []; }
+         };",
         INTEGRACION_IA,
     ));
 

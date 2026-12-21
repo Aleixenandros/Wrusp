@@ -7,6 +7,7 @@
 use crate::runtime::AppHandle;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -16,6 +17,16 @@ use tauri::Manager;
 
 fn default_zoom() -> f64 {
     1.0
+}
+
+/// Categorías que se pueden autorizar por separado en cada cuenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Document,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -38,6 +49,8 @@ pub struct Account {
     /// Permiso local explícito. No viaja en las copias de preferencias.
     #[serde(default)]
     pub ai_read: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ai_media: BTreeSet<MediaKind>,
 }
 
 impl Account {
@@ -51,6 +64,7 @@ impl Account {
             muted: false,
             open_at_start: false,
             ai_read: false,
+            ai_media: BTreeSet::new(),
         }
     }
 }
@@ -1932,6 +1946,7 @@ pub fn restore_config_backup(app: AppHandle) -> Result<(), String> {
     cfg.ai_mcp = false;
     for account in &mut cfg.accounts {
         account.ai_read = false;
+        account.ai_media.clear();
     }
     write_config_atomic(&path, &cfg)?;
     eprintln!("wrusp: configuración recuperada de la copia de seguridad");

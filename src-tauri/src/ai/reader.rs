@@ -1,9 +1,9 @@
 //! Solo se consulta la vista ya abierta. Sin navegación, clics, acceso a
 //! perfiles ni IPC de Tauri concedida a páginas remotas.
-use super::{Action, Channel, Error, Reply, Request, Services};
+use super::{media, Action, Channel, Error, Reply, Request, Services};
 use crate::{
     config::{Account, ConfigState},
-    runtime::AppHandle,
+    runtime::{AppHandle, Runtime},
     shell,
 };
 use serde::Deserialize;
@@ -91,6 +91,7 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
                 .map(|a| {
                     json!({
                         "id": a.id, "name": a.name,
+                        "media": a.ai_media,
                         "state": shell::view_state(app,&a.id).0,
                         "unread": counts.get(&a.id).copied().unwrap_or_default(),
                     })
@@ -101,6 +102,9 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
         _ => {}
     }
     let account = choose(&accounts, &request, &active(app))?;
+    if request.action == Action::ReadMedia && account.ai_media.is_empty() {
+        return Err(media::denied());
+    }
     let view = app
         .get_webview(&shell::view_label(&account.id))
         .ok_or_else(|| Error::new("account_closed", "Abre primero la cuenta en Wrusp."))?;
@@ -108,7 +112,31 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
     // El alias que el usuario ha dado a la cuenta solo lo necesita Rust.
     let mut query = json!(request);
     query["params"]["account"] = Value::Null;
+    query["media"] = json!(account.ai_media);
     let script = format!("{}({}, {})", include_str!("read.js"), query, json!(origin));
+    let raw = if request.action == Action::ReadMedia {
+        media::read_part(&view, &script, &origin, &request.params).await?
+    } else {
+        evaluate(&view, script).await?
+    };
+    let response = decode(&raw, &request, account)?;
+    // Si se desautorizó, se cerró o cambió la cuenta mientras WebKit
+    // contestaba, ni siquiera esa lectura en vuelo puede salir.
+    let current = allowed(app, channel)?;
+    let granted = choose(&current, &request, &active(app))?;
+    if granted.id != account.id
+        || !account.ai_media.is_subset(&granted.ai_media)
+        || app.get_webview(&shell::view_label(&account.id)).is_none()
+    {
+        return Err(denied());
+    }
+    Ok(response)
+}
+
+pub(super) async fn evaluate(
+    view: &tauri::Webview<Runtime>,
+    script: String,
+) -> Result<String, Error> {
     // El callback se entrega en el hilo de la interfaz. Allí no se espera,
     // no se decodifica JSON ni se envía nada por el socket.
     let (tx, rx) = oneshot::channel();
@@ -119,23 +147,13 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
         }
     })
     .map_err(|_| unavailable_view())?;
-    let raw = timeout(Duration::from_secs(5), rx)
+    timeout(Duration::from_secs(5), rx)
         .await
         .map_err(|_| Error::new("timeout", "WhatsApp Web tardó demasiado en responder."))?
-        .map_err(|_| unavailable_view())?;
-    let response = decode(&raw, &request, account)?;
-    // Si se desautorizó, se cerró o cambió la cuenta mientras WebKit
-    // contestaba, ni siquiera esa lectura en vuelo puede salir.
-    let current = allowed(app, channel)?;
-    if choose(&current, &request, &active(app))?.id != account.id
-        || app.get_webview(&shell::view_label(&account.id)).is_none()
-    {
-        return Err(denied());
-    }
-    Ok(response)
+        .map_err(|_| unavailable_view())
 }
 
-fn unavailable_view() -> Error {
+pub(super) fn unavailable_view() -> Error {
     Error::new(
         "view_unavailable",
         "No se pudo leer la vista. Comprueba que WhatsApp Web esté vinculado y haya cargado.",
@@ -159,6 +177,8 @@ struct Message {
     outgoing: bool,
     text: String,
     truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attachment: Option<media::Attachment>,
 }
 
 #[derive(Deserialize)]
@@ -183,12 +203,22 @@ fn decode(raw: &str, request: &Request, account: &Account) -> Reply {
                 "El chat o sus mensajes no están cargados. Ábrelo en Wrusp y vuelve a consultar.",
             ),
             "ambiguous" => Error::new(code, "Hay varios chats con ese nombre. Indica su id."),
+            "media_denied" => media::denied(),
+            "media_missing" => Error::new(
+                code,
+                "El archivo completo no está cargado. Ábrelo en Wrusp y vuelve a intentarlo.",
+            ),
+            "preview_missing" => Error::new(code, "El mensaje no tiene una miniatura disponible."),
+            "media_too_large" => Error::new(code, "El archivo supera el límite de 64 MiB."),
             "protected" => Error::new(
                 code,
                 "Esta conversación no está disponible para lectura externa.",
             ),
             _ => unavailable_view(),
         });
+    }
+    if request.action == Action::ReadMedia {
+        return media::decode_part(parsed, &request.params, account);
     }
     let data: Snapshot = serde_json::from_value(parsed).map_err(|_| unavailable_view())?;
     if !matches!(data.source.as_str(), "dom" | "memory") {
@@ -206,6 +236,9 @@ fn decode(raw: &str, request: &Request, account: &Account) -> Reply {
         len
     } else {
         let messages = data.messages.ok_or_else(unavailable_view)?;
+        for attachment in messages.iter().filter_map(|m| m.attachment.as_ref()) {
+            attachment.validate(account)?;
+        }
         let len = messages.len();
         response["messages"] = json!(messages);
         len

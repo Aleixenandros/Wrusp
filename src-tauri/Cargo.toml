@@ -1,6 +1,6 @@
 [package]
 name = "wrusp"
-version = "0.5.1"
+version = "0.6.0"
 description = "Cliente de escritorio no oficial de WhatsApp para Linux"
 authors = ["aleixenandros"]
 license = "Apache-2.0"
@@ -11,6 +11,7 @@ edition = "2021"
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+base64 = "0.23"
 tauri = { version = "2.13", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -21,6 +22,7 @@ clap = { version = "4.6", features = ["derive"] }
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "io-util", "macros"] }
 time = { version = "0.3", features = ["parsing", "macros"] }
+tempfile = "3"
 
 [profile.release]
 strip = true

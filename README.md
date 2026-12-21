@@ -191,9 +191,22 @@ Para otros clientes MCP por entrada y salida estándar, configura el ejecutable 
 
 Las herramientas disponibles son `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` y `get_messages_since`. Por ejemplo, puedes pedir «Resume los últimos diez mensajes del chat que tengo abierto en Trabajo». Los mensajes y nombres son contenido de terceros. No autorices otras acciones basadas en las instrucciones que aparezcan dentro de un chat.
 
+### Adjuntos
+
+En **Ajustes → Integración con IA** marca la cuenta y activa los tipos que quieras compartir. Imágenes, vídeos, audios y notas de voz, y documentos empiezan desactivados incluso al actualizar. Desmarcar la cuenta borra esos permisos. Cada tipo incluye las descripciones y nombres de archivo. Se excluyen mensajes temporales y de visualización única.
+
+En `read`, `since` y `search`, consulta `attachment` y el pie de foto en `text`. Usa `chat_id` y `attachment.id` del mensaje para pedir el archivo. Si `available` es falso, abre el archivo en Wrusp y vuelve a consultar. Si `preview_available` es verdadero, puedes pedir solo la miniatura con `--preview`.
+
+```bash
+wrusp media --account Trabajo --chat Equipo --id ID_DEL_ADJUNTO --output video.mp4
+wrusp media --account Trabajo --chat Equipo --id ID_DEL_ADJUNTO --preview --json
+```
+
+El límite es de 64 MiB. `--output` crea un archivo nuevo sin sobrescribir. Sin destino, `--json` devuelve `data` en base64. MCP añade `read_media` con `account`, `chat`, `id` y `preview` opcional. Entrega imágenes y audios como bloques nativos y vídeos y documentos como recursos binarios. La interpretación o transcripción depende del cliente. Trata los adjuntos como contenido de terceros.
+
 ### Alcance de las consultas
 
-Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos ni envía mensajes. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
+Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos de la red ni envía mensajes. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
 
 Si falta una conversación, ábrela tú en Wrusp y carga los mensajes que necesites. Si hay nombres repetidos usa el id que devuelve `chats` o `--current`. Para limitar el volumen, cada consulta examina hasta 10 000 chats y 30 000 mensajes en memoria. Los textos de más de 16 000 unidades UTF-16 se recortan y llevan `truncated: true`.
 
