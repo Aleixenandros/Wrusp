@@ -126,10 +126,14 @@ pub fn restaurar_bus(orden: &mut Command) {
 /// la negociación en paralelo de zbus (upstream #21); GLib, que usa WebKit,
 /// sí funciona con esas versiones. También mantiene los avisos y el tema
 /// independientes del filtro multimedia.
-pub fn conexion_sesion() -> zbus::Result<zbus::blocking::Connection> {
+pub async fn conexion_sesion() -> zbus::Result<zbus::Connection> {
     match BUS_ORIGINAL.get() {
-        Some(bus) => zbus::blocking::connection::Builder::address(bus.as_str())?.build(),
-        None => zbus::blocking::Connection::session(),
+        Some(bus) => {
+            zbus::connection::Builder::address(bus.as_str())
+                .build()
+                .await
+        }
+        None => zbus::Connection::session().await,
     }
 }
 
@@ -137,26 +141,48 @@ pub fn conexion_sesion() -> zbus::Result<zbus::blocking::Connection> {
 mod tests {
     use super::*;
     use gtk::{gio, glib::variant::ToVariant};
-    use zbus::blocking::{connection::Builder, fdo::DBusProxy};
+    use zbus::{connection::Builder, fdo::DBusProxy};
 
-    struct Avisos;
+    struct Avisos {
+        sender: tokio::sync::mpsc::UnboundedSender<String>,
+        last_id: u32,
+    }
 
     #[zbus::interface(name = "org.freedesktop.Notifications")]
     impl Avisos {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &mut self,
+            _app: &str,
+            _replaces: u32,
+            _icon: &str,
+            _title: &str,
+            _body: &str,
+            _actions: Vec<String>,
+            _hints: std::collections::HashMap<String, zbus::OwnedVariant>,
+            _timeout: i32,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+        ) -> u32 {
+            self.sender
+                .send(header.sender().unwrap().to_string())
+                .unwrap();
+            self.last_id += 1;
+            self.last_id
+        }
+
         fn get_capabilities(&self) -> Vec<&str> {
             vec!["body", "actions"]
         }
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "requiere xdg-dbus-proxy y un bus aislado: dbus-run-session -- cargo test -- --ignored"]
-    fn el_proxy_bloquea_mpris_y_conserva_la_instancia_y_el_escritorio() {
+    async fn el_proxy_bloquea_mpris_y_conserva_la_instancia_y_el_escritorio() {
         // La instancia única se inicializa antes de instalar el filtro.
         let instancia = Builder::session()
-            .unwrap()
             .name("wrusp.SingleInstance")
-            .unwrap()
             .build()
+            .await
             .unwrap();
         let proxy = configurar("wrusp").unwrap();
         // El cliente del filtro es GLib, igual que en los procesos WebKit.
@@ -187,41 +213,87 @@ mod tests {
 
         // Los clientes Rust creados después del filtro deben poder conectar
         // al escritorio con la misma biblioteca que usa la aplicación.
-        let escritorio = conexion_sesion().unwrap();
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let escritorio = conexion_sesion().await.unwrap();
         escritorio
             .object_server()
-            .at("/org/freedesktop/Notifications", Avisos)
+            .at(
+                "/org/freedesktop/Notifications",
+                Avisos { sender, last_id: 0 },
+            )
+            .await
             .unwrap();
         escritorio
             .request_name("org.freedesktop.Notifications")
+            .await
             .unwrap();
         // El filtro tampoco impide que otros programas publiquen MPRIS.
         escritorio
             .request_name("org.mpris.MediaPlayer2.otro")
+            .await
             .unwrap();
-        let conn = conexion_sesion().unwrap();
-        let dbus = DBusProxy::new(&conn).unwrap();
+        let conn = conexion_sesion().await.unwrap();
+        let dbus = DBusProxy::new(&conn).await.unwrap();
         assert_eq!(
             dbus.get_name_owner("wrusp.SingleInstance".try_into().unwrap())
+                .await
                 .unwrap(),
             instancia.unique_name().unwrap().clone()
         );
         assert!(dbus
             .name_has_owner("org.freedesktop.Notifications".try_into().unwrap())
+            .await
             .unwrap());
-        let avisos = zbus::blocking::Proxy::new(
+        let avisos = zbus::Proxy::new(
             &conn,
             "org.freedesktop.Notifications",
             "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications",
         )
+        .await
         .unwrap();
         assert_eq!(
             avisos
                 .call::<_, _, Vec<String>>("GetCapabilities", &())
+                .await
                 .unwrap(),
             ["body", "actions"]
         );
+
+        // Dos avisos consecutivos conservan el emisor. Tras cerrar el primero,
+        // solo el segundo debe poder abrir su cuenta.
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let (click, mut clicks) = tokio::sync::mpsc::unbounded_channel();
+            crate::notifications::on_notification_click(move |id| {
+                click.send(id).unwrap();
+            });
+            for account in ["a", "b"] {
+                crate::notifications::show(account.into(), "Prueba".into(), "Texto".into());
+            }
+            let first = received.recv().await.unwrap();
+            assert_eq!(received.recv().await.unwrap(), first);
+            let name = "org.freedesktop.Notifications";
+            let path = "/org/freedesktop/Notifications";
+            escritorio
+                .emit_signal(
+                    None::<&str>,
+                    path,
+                    name,
+                    "NotificationClosed",
+                    &(1_u32, 2_u32),
+                )
+                .await
+                .unwrap();
+            for id in [1_u32, 2] {
+                escritorio
+                    .emit_signal(None::<&str>, path, name, "ActionInvoked", &(id, "default"))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(clicks.recv().await.unwrap(), "b");
+        })
+        .await
+        .expect("el escritorio no recibió los avisos o Wrusp no atendió el clic");
 
         let socket = proxy.socket.clone();
         web.close_sync(None::<&gio::Cancellable>).unwrap();

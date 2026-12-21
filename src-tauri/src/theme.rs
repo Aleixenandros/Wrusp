@@ -53,59 +53,57 @@ fn system_is_dark(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-/// Lee la preferencia de tema del escritorio y la sigue, en un hilo propio y
-/// con zbus bloqueante, como las notificaciones: la consulta al portal una
-/// vez y luego escucha su `SettingChanged`. Si cambia, redibuja las barras.
+/// Sigue la preferencia del portal sin bloquear el hilo de GTK.
 #[cfg(target_os = "linux")]
 pub fn watch_system_theme(app: &AppHandle) {
     let app = app.clone();
-    let _ = std::thread::Builder::new()
-        .name("wrusp-tema".into())
-        .spawn(move || {
-            if let Err(err) = follow_portal(&app) {
-                eprintln!(
-                    "wrusp: no se pudo seguir el tema del sistema ({err}); la barra usa el claro"
-                );
-            }
-        });
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = follow_portal(&app).await {
+            eprintln!(
+                "wrusp: no se pudo seguir el tema del sistema ({err}); la barra usa el claro"
+            );
+        }
+    });
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn watch_system_theme(_app: &AppHandle) {}
 
 #[cfg(target_os = "linux")]
-fn follow_portal(app: &AppHandle) -> zbus::Result<()> {
-    use zbus::blocking::MessageIterator;
-    use zbus::zvariant::OwnedValue;
+async fn follow_portal(app: &AppHandle) -> zbus::Result<()> {
+    use futures_lite::StreamExt;
+    use zbus::wire::OwnedVariant;
 
     const NAMESPACE: &str = "org.freedesktop.appearance";
     const KEY: &str = "color-scheme";
 
-    let conn = crate::mpris::conexion_sesion()?;
+    let conn = crate::mpris::conexion_sesion().await?;
     // La suscripción va antes que la lectura, para no perder un cambio que
     // llegue entre las dos.
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.portal.Settings")?
-        .member("SettingChanged")?
-        .add_arg(NAMESPACE)?
-        .add_arg(KEY)?
-        .build();
-    let changes = MessageIterator::for_match_rule(rule, &conn, None)?;
+        .interface("org.freedesktop.portal.Settings")
+        .member("SettingChanged")
+        .add_arg(NAMESPACE)
+        .add_arg(KEY)
+        .build()?;
+    let mut changes = zbus::MessageStream::for_match_rule(rule, &conn, None).await?;
 
-    let reply = conn.call_method(
-        Some("org.freedesktop.portal.Desktop"),
-        "/org/freedesktop/portal/desktop",
-        Some("org.freedesktop.portal.Settings"),
-        "Read",
-        &(NAMESPACE, KEY),
-    )?;
-    let (value,): (OwnedValue,) = reply.body().deserialize()?;
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "Read",
+            &(NAMESPACE, KEY),
+        )
+        .await?;
+    let (value,): (OwnedVariant,) = reply.body().deserialize()?;
     apply_color_scheme(app, &value);
 
-    for msg in changes {
+    while let Some(msg) = changes.next().await {
         let Ok(msg) = msg else { continue };
-        if let Ok((_, _, value)) = msg.body().deserialize::<(String, String, OwnedValue)>() {
+        if let Ok((_, _, value)) = msg.body().deserialize::<(String, String, OwnedVariant)>() {
             apply_color_scheme(app, &value);
         }
     }
@@ -113,15 +111,15 @@ fn follow_portal(app: &AppHandle) -> zbus::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn apply_color_scheme(app: &AppHandle, value: &zbus::zvariant::Value) {
-    use zbus::zvariant::Value;
+fn apply_color_scheme(app: &AppHandle, value: &zbus::wire::Variant) {
+    use zbus::wire::Variant;
     // `Read`, el método antiguo del portal, envuelve el valor en otra variante.
     let mut value = value;
-    while let Value::Value(inner) = value {
+    while let Variant::Variant(inner) = value {
         value = inner;
     }
     // 1 es «prefiere oscuro»; 0 (sin preferencia) y 2, claro. Como tao.
-    let dark = matches!(value, Value::U32(1));
+    let dark = matches!(value, Variant::U32(1));
     if SYSTEM_DARK.swap(dark, std::sync::atomic::Ordering::Relaxed) != dark {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || shell::refresh_rails(&handle));

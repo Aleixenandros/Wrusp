@@ -127,7 +127,7 @@ fn account_label(account: &Account, unread: &HashMap<String, u32>) -> String {
 /// aparezca. En X11 no se espera a nadie: allí `GtkStatusIcon` sí funciona,
 /// y es lo que usan las bandejas XEmbed de toda la vida.
 ///
-/// La consulta al bus va en un hilo propio, como todo lo que puede tardar
+/// La consulta al bus va en una tarea asíncrona, como todo lo que puede tardar
 /// (ADR-048); el icono se crea de vuelta en el principal.
 #[cfg(target_os = "linux")]
 pub fn create_when_possible(app: &AppHandle) -> tauri::Result<()> {
@@ -138,31 +138,23 @@ pub fn create_when_possible(app: &AppHandle) -> tauri::Result<()> {
         return create(app);
     }
     let app = app.clone();
-    let lanzado = std::thread::Builder::new()
-        .name("wrusp-bandeja".into())
-        .spawn({
-            let app = app.clone();
-            move || {
-                match esperar_bandeja() {
-                    Ok(true) => {}
-                    Ok(false) => eprintln!("wrusp: ha aparecido una bandeja: se crea el icono"),
-                    // Sin poder preguntar, se hace lo de siempre.
-                    Err(err) => eprintln!(
-                        "wrusp: no se pudo saber si hay bandeja ({err}): el icono se crea igualmente"
-                    ),
-                }
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Err(err) = create(&handle) {
-                        eprintln!("wrusp: no se pudo crear el icono de bandeja: {err}");
-                    }
-                });
+    tauri::async_runtime::spawn(async move {
+        match esperar_bandeja().await {
+            Ok(true) => {}
+            Ok(false) => eprintln!("wrusp: ha aparecido una bandeja: se crea el icono"),
+            // Sin poder preguntar, se hace lo de siempre.
+            Err(err) => eprintln!(
+                "wrusp: no se pudo saber si hay bandeja ({err}): el icono se crea igualmente"
+            ),
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Err(err) = create(&handle) {
+                eprintln!("wrusp: no se pudo crear el icono de bandeja: {err}");
             }
         });
-    match lanzado {
-        Ok(_) => Ok(()),
-        Err(_) => create(&app),
-    }
+    });
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -171,32 +163,33 @@ pub fn create_when_possible(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Vuelve cuando alguien atiende la bandeja en el bus de sesión: `true` si ya
-/// estaba, `false` si ha habido que esperarlo. Bloquea; nunca en el hilo
-/// principal.
+/// estaba, `false` si ha habido que esperarlo.
 #[cfg(target_os = "linux")]
-fn esperar_bandeja() -> zbus::Result<bool> {
-    use zbus::blocking::MessageIterator;
+async fn esperar_bandeja() -> zbus::Result<bool> {
+    use futures_lite::StreamExt;
 
     const VIGILANTE: &str = "org.kde.StatusNotifierWatcher";
-    let conn = crate::mpris::conexion_sesion()?;
+    let conn = crate::mpris::conexion_sesion().await?;
     // La suscripción va antes que la pregunta, para no perder una bandeja que
     // aparezca entre las dos.
     let regla = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.DBus")?
-        .interface("org.freedesktop.DBus")?
-        .member("NameOwnerChanged")?
-        .add_arg(VIGILANTE)?
-        .build();
-    let cambios = MessageIterator::for_match_rule(regla, &conn, None)?;
+        .sender("org.freedesktop.DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .add_arg(VIGILANTE)
+        .build()?;
+    let mut cambios = zbus::MessageStream::for_match_rule(regla, &conn, None).await?;
 
-    let respuesta = conn.call_method(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus"),
-        "NameHasOwner",
-        &(VIGILANTE,),
-    )?;
+    let respuesta = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(VIGILANTE,),
+        )
+        .await?;
     let (hay,): (bool,) = respuesta.body().deserialize()?;
     if hay {
         return Ok(true);
@@ -204,7 +197,7 @@ fn esperar_bandeja() -> zbus::Result<bool> {
     eprintln!(
         "wrusp: esta sesión no tiene bandeja (nadie atiende {VIGILANTE}): el icono se creará si aparece"
     );
-    for mensaje in cambios {
+    while let Some(mensaje) = cambios.next().await {
         let Ok(mensaje) = mensaje else { continue };
         if let Ok((_, _, dueno)) = mensaje.body().deserialize::<(String, String, String)>() {
             if !dueno.is_empty() {

@@ -7,12 +7,10 @@
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::{
-        collections::HashMap,
-        path::PathBuf,
-        sync::{mpsc, Mutex, OnceLock},
-    };
-    use zbus::{blocking::Connection, zvariant::Value};
+    use futures_lite::StreamExt;
+    use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
+    use tokio::sync::mpsc;
+    use zbus::{Connection, Variant};
 
     const APP_NAME: &str = "Wrusp";
     const APP_ICON: &str = "wrusp";
@@ -39,7 +37,6 @@ mod platform {
             abrir(ruta);
         }
     }
-    static DESTINOS: OnceLock<Mutex<HashMap<u32, Destino>>> = OnceLock::new();
 
     /// A qué lleva pulsar un aviso: a la cuenta del mensaje o al fichero que
     /// se acaba de descargar (PROD-12).
@@ -48,10 +45,6 @@ mod platform {
     enum Destino {
         Cuenta(String),
         Fichero(PathBuf),
-    }
-
-    fn destinos() -> &'static Mutex<HashMap<u32, Destino>> {
-        DESTINOS.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
     #[allow(dead_code)]
@@ -66,7 +59,7 @@ mod platform {
         body: String,
     }
 
-    type Worker = Result<mpsc::Sender<DesktopNotification>, String>;
+    type Worker = mpsc::UnboundedSender<DesktopNotification>;
     static WORKER: OnceLock<Worker> = OnceLock::new();
 
     pub(super) fn show(account_id: String, title: String, body: String) {
@@ -92,120 +85,106 @@ mod platform {
     }
 
     fn enviar(notification: DesktopNotification) {
-        let worker = WORKER.get_or_init(start_worker);
-        match worker {
-            Ok(sender) => {
-                if sender.send(notification).is_err() {
-                    eprintln!("wrusp: no se pudo entregar la notificación al worker");
-                }
-            }
-            Err(err) => eprintln!("wrusp: no se pudo iniciar el worker de notificaciones ({err})"),
+        let worker = WORKER.get_or_init(|| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            tauri::async_runtime::spawn(run_worker(receiver));
+            sender
+        });
+        if worker.send(notification).is_err() {
+            eprintln!("wrusp: no se pudo entregar la notificación al worker");
         }
     }
 
-    fn start_worker() -> Worker {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("wrusp-notifications".into())
-            .spawn(move || run_worker(receiver))
-            .map_err(|err| err.to_string())?;
-        Ok(sender)
+    async fn run_worker(mut receiver: mpsc::UnboundedReceiver<DesktopNotification>) {
+        while let Some(first) = receiver.recv().await {
+            if let Err(err) = session(first, &mut receiver).await {
+                eprintln!("wrusp: error del servicio de notificaciones ({err})");
+            }
+        }
     }
 
-    fn spawn_signal_listener(connection: &Connection) {
-        let conn = connection.clone();
-        let _ = std::thread::Builder::new()
-            .name("wrusp-notif-signals".into())
-            .spawn(move || {
-                // Registrar regla para escuchar la señal ActionInvoked
-                let rule = "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
-                let _ = conn.call_method(
-                    Some("org.freedesktop.DBus"),
-                    "/org/freedesktop/DBus",
-                    Some("org.freedesktop.DBus"),
-                    "AddMatch",
-                    &(rule,),
-                );
+    // Suscribirse antes del primer Notify. La misma tarea registra cada id
+    // antes de atender sus señales y descarta los destinos al perder el bus.
+    async fn session(
+        first: DesktopNotification,
+        receiver: &mut mpsc::UnboundedReceiver<DesktopNotification>,
+    ) -> zbus::Result<()> {
+        let conn = crate::mpris::conexion_sesion().await?;
+        let proxy = zbus::Proxy::new(
+            &conn,
+            NOTIFICATIONS_BUS,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS_BUS,
+        )
+        .await?;
+        let mut signals = proxy.receive_all_signals().await?;
+        let mut targets = HashMap::new();
+        let mut pending = Some(first);
+        loop {
+            if let Some(notification) = pending.take() {
+                let id = send_notification(&conn, &notification).await?;
+                eprintln!("wrusp: notificación enviada al escritorio (id {id})");
+                targets.insert(id, notification.destino);
+            }
+            tokio::select! {
+                item = receiver.recv() => {
+                    let Some(item) = item else { return Ok(()) };
+                    pending = Some(item);
+                }
+                signal = signals.next() => {
+                    let Some(msg) = signal else { return Ok(()) };
+                    handle_signal(&conn, &mut targets, msg);
+                }
+            }
+        }
+    }
 
-                for msg in zbus::blocking::MessageIterator::from(&conn) {
-                    let Ok(msg) = msg else { continue };
-                    let header = msg.header();
-                    if let Some(member) = header.member() {
-                        if member.as_str() == "ActionInvoked" {
-                            if let Ok((id, action)) = msg.body().deserialize::<(u32, String)>() {
-                                eprintln!("wrusp: notificación pulsada (id {id}, acción {action})");
-                                let destino = destinos().lock().unwrap().remove(&id);
-                                match destino {
-                                    Some(Destino::Cuenta(cuenta)) => {
-                                        if let Some(cb) = CLICK_CALLBACK.get() {
-                                            cb(cuenta);
-                                        }
-                                    }
-                                    Some(Destino::Fichero(ruta)) if action == "carpeta" => {
-                                        mostrar_en_carpeta(&conn, &ruta)
-                                    }
-                                    Some(Destino::Fichero(ruta)) => abrir(&ruta),
-                                    None => {}
-                                }
-                            }
-                        } else if member.as_str() == "NotificationClosed" {
-                            if let Ok((id, _reason)) = msg.body().deserialize::<(u32, u32)>() {
-                                let _ = destinos().lock().unwrap().remove(&id);
-                            }
+    fn handle_signal(conn: &Connection, targets: &mut HashMap<u32, Destino>, msg: zbus::Message) {
+        match msg.header().member().map(|m| m.as_str()) {
+            Some("ActionInvoked") => {
+                let Ok((id, action)) = msg.body().deserialize::<(u32, String)>() else {
+                    return;
+                };
+                match targets.remove(&id) {
+                    Some(Destino::Cuenta(cuenta)) => {
+                        if let Some(cb) = CLICK_CALLBACK.get() {
+                            cb(cuenta);
                         }
                     }
-                }
-            });
-    }
-
-    fn run_worker(receiver: mpsc::Receiver<DesktopNotification>) {
-        let mut connection: Option<Connection> = None;
-        while let Ok(notification) = receiver.recv() {
-            if connection.is_none() {
-                match crate::mpris::conexion_sesion() {
-                    Ok(new_connection) => {
-                        spawn_signal_listener(&new_connection);
-                        connection = Some(new_connection);
+                    Some(Destino::Fichero(ruta)) if action == "carpeta" => {
+                        let conn = conn.clone();
+                        tauri::async_runtime::spawn(async move {
+                            mostrar_en_carpeta(&conn, &ruta).await;
+                        });
                     }
-                    Err(err) => {
-                        eprintln!(
-                            "wrusp: no se pudo conectar al servidor de notificaciones ({err})"
-                        );
-                        continue;
-                    }
+                    Some(Destino::Fichero(ruta)) => abrir(&ruta),
+                    None => {}
                 }
             }
-
-            let result = send_notification(
-                connection.as_ref().expect("la conexión se acaba de crear"),
-                &notification,
-            );
-            match result {
-                Ok(id) => {
-                    eprintln!("wrusp: notificación enviada al escritorio (id {id})");
-                    destinos().lock().unwrap().insert(id, notification.destino);
-                }
-                Err(err) => {
-                    eprintln!("wrusp: no se pudo mostrar la notificación ({err})");
-                    connection = None;
+            Some("NotificationClosed") => {
+                if let Ok((id, _)) = msg.body().deserialize::<(u32, u32)>() {
+                    targets.remove(&id);
                 }
             }
+            _ => {}
         }
     }
 
     /// Enseña el fichero seleccionado en el gestor de ficheros
     /// (`org.freedesktop.FileManager1`, que implementan Nautilus, Nemo,
-    /// Dolphin…). Corre en el hilo de las señales, nunca en el de GTK. Si no hay
+    /// Dolphin…). Se ejecuta fuera del hilo de GTK. Si no hay
     /// quien lo atienda, se abre la carpeta.
-    fn mostrar_en_carpeta(conn: &Connection, ruta: &std::path::Path) {
+    async fn mostrar_en_carpeta(conn: &Connection, ruta: &std::path::Path) {
         let uri = format!("file://{}", ruta.display());
-        let mostrado = conn.call_method(
-            Some("org.freedesktop.FileManager1"),
-            "/org/freedesktop/FileManager1",
-            Some("org.freedesktop.FileManager1"),
-            "ShowItems",
-            &(vec![uri.as_str()], ""),
-        );
+        let mostrado = conn
+            .call_method(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                Some("org.freedesktop.FileManager1"),
+                "ShowItems",
+                &(vec![uri.as_str()], ""),
+            )
+            .await;
         if mostrado.is_err() {
             if let Some(carpeta) = ruta.parent() {
                 abrir(carpeta);
@@ -213,43 +192,45 @@ mod platform {
         }
     }
 
-    fn send_notification(
+    async fn send_notification(
         connection: &Connection,
         notification: &DesktopNotification,
     ) -> zbus::Result<u32> {
         let (hints, actions) = match notification.destino {
             Destino::Cuenta(_) => (
                 HashMap::from([
-                    ("desktop-entry", Value::Str(DESKTOP_ENTRY.into())),
-                    ("category", Value::Str("im.received".into())),
-                    ("sound-name", Value::Str("message-new-instant".into())),
+                    ("desktop-entry", Variant::Str(DESKTOP_ENTRY.into())),
+                    ("category", Variant::Str("im.received".into())),
+                    ("sound-name", Variant::Str("message-new-instant".into())),
                 ]),
                 vec!["default", "Abrir"],
             ),
             Destino::Fichero(_) => (
                 HashMap::from([
-                    ("desktop-entry", Value::Str(DESKTOP_ENTRY.into())),
-                    ("category", Value::Str("transfer.complete".into())),
+                    ("desktop-entry", Variant::Str(DESKTOP_ENTRY.into())),
+                    ("category", Variant::Str("transfer.complete".into())),
                 ]),
                 vec!["default", "Abrir", "carpeta", "Mostrar en la carpeta"],
             ),
         };
-        let reply = connection.call_method(
-            Some(NOTIFICATIONS_BUS),
-            NOTIFICATIONS_PATH,
-            Some(NOTIFICATIONS_BUS),
-            "Notify",
-            &(
-                APP_NAME,
-                0_u32,
-                APP_ICON,
-                notification.title.as_str(),
-                notification.body.as_str(),
-                actions,
-                hints,
-                -1_i32,
-            ),
-        )?;
+        let reply = connection
+            .call_method(
+                Some(NOTIFICATIONS_BUS),
+                NOTIFICATIONS_PATH,
+                Some(NOTIFICATIONS_BUS),
+                "Notify",
+                &(
+                    APP_NAME,
+                    0_u32,
+                    APP_ICON,
+                    notification.title.as_str(),
+                    notification.body.as_str(),
+                    actions,
+                    hints,
+                    -1_i32,
+                ),
+            )
+            .await?;
         reply.body().deserialize()
     }
 }
