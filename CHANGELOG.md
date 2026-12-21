@@ -4,6 +4,13 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.6.1] — 2026-12-21
+
+### Cambios
+
+- **Integración con el escritorio en Linux.** Wrusp usa la API asíncrona de zbus 6.7.0 para consultar la bandeja, seguir el tema del sistema y gestionar las notificaciones. Los avisos comparten una conexión y, al cerrar un aviso, Wrusp descarta la acción asociada.
+- **Actualización de Tauri a 2.13.1** en Linux, Windows y macOS. El complemento de instancia única conserva su propia dependencia de zbus 5.19 en Linux.
+
 ## [0.6.0] — 2026-12-21
 
 ### Añadido
