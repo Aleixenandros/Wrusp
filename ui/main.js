@@ -510,12 +510,14 @@ let aiSettings = null;
 
 function aiScope() {
   const count = cuentas?.filter((a) => a.aiRead).length || 0;
+  const send = cuentas?.filter((a) => a.aiRead && a.aiSend).length || 0;
   const active = ["mcp", "cli"].filter((key) => aiSettings?.[key + "Running"]).map((key) => key.toUpperCase());
   $("ai-scope").textContent = !cuentas ? "No se pudo consultar la lista de cuentas." :
     !cuentas.length ? "Añade una cuenta en la sección Cuentas." :
     !active.length ? "Las dos interfaces están apagadas." :
     !count ? "Ninguna cuenta permitida. Marca las que quieras compartir." :
-    active.join(" y ") + (count === 1 ? " · 1 cuenta permitida" : " · " + count + " cuentas permitidas");
+    active.join(" y ") + (count === 1 ? " · 1 cuenta permitida" : " · " + count + " cuentas permitidas") +
+    (send ? " · envío activado en " + send : " · solo lectura");
 }
 
 function aiAccounts() {
@@ -527,7 +529,7 @@ function aiAccounts() {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = kind ? a.id + ":" + kind : a.id;
-    input.checked = kind ? !!a.aiMedia?.includes(kind) : !!a.aiRead;
+    input.checked = kind === "send" ? !!a.aiSend : kind ? !!a.aiMedia?.includes(kind) : !!a.aiRead;
     const label = document.createElement("span");
     label.textContent = title;
     if (!kind && cuentas.some((other) => other.id !== a.id && other.name === a.name)) {
@@ -554,13 +556,17 @@ function aiAccounts() {
     const account = choice(a, a.name);
     group.append(account);
     if (a.aiRead) {
+      const send = document.createElement("div");
+      send.className = "ai-send";
+      send.append(choice(a, "Enviar mensajes", "send"));
+      send.querySelector("input").setAttribute("aria-label", "Enviar mensajes desde " + account.textContent);
       const options = document.createElement("div");
       options.className = "ai-media";
       options.setAttribute("role", "group");
       options.setAttribute("aria-label", "Adjuntos de " + account.textContent);
       options.append(choice(a, "Imágenes", "image"), choice(a, "Vídeos", "video"),
         choice(a, "Audios y notas de voz", "audio"), choice(a, "Documentos", "document"));
-      group.append(options);
+      group.append(send, options);
     }
     return group;
   }));

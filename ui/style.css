@@ -1385,12 +1385,16 @@ kbd {
   margin-top: 4px;
   padding-top: 4px;
 }
+.ai-send,
 .ai-media {
   margin-inline-start: 22px;
+}
+.ai-media {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   column-gap: 12px;
 }
+.ai-send .choice,
 .ai-media .choice {
   font-size: 13px;
 }

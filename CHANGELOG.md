@@ -4,6 +4,23 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.7.0] — 2026-12-23
+
+### Añadido
+
+- **Enviar y contestar mensajes desde la terminal y por MCP.** Usa `wrusp send --chat "Equipo" "Llego en diez minutos"` o la herramienta `send_message`. Con `--reply-to` (`reply_to` en MCP) respondes citando un mensaje. Solo admite texto y conversaciones ya cargadas en WhatsApp Web. No abre el chat ni toca tu borrador.
+- **Permiso «Enviar mensajes» por cuenta** en Ajustes → Integración con IA. Viene apagado, también al actualizar, y se borra al desmarcar la cuenta. Al activarlo, los programas conectados pueden escribir en tu nombre sin que Wrusp pregunte.
+- **Resultado claro de cada envío.** `sent` indica que WhatsApp aceptó el mensaje y `pending` que saldrá solo al recuperar la conexión. Si no se puede confirmar, Wrusp lo dice (código de salida 5) y nunca reintenta por su cuenta, para no duplicar mensajes.
+- **Los mensajes leídos incluyen su `id`**, necesario para contestar a uno concreto.
+
+### Corregido
+
+- **Lectura en las versiones recientes de WhatsApp Web.** WhatsApp ha cambiado el módulo que guarda la lista de chats y la forma de identificar los mensajes. En esas versiones, Wrusp solo podía leer lo que se veía en pantalla. Ahora vuelve a consultar los chats y mensajes cargados en memoria.
+
+### Actualización
+
+- Sal del todo de Wrusp y vuelve a abrirlo tras actualizar, y abre una sesión nueva en tu asistente para que vea la herramienta `send_message`.
+
 ## [0.6.1] — 2026-12-21
 
 ### Cambios

@@ -1,5 +1,6 @@
-// Función autocontenida para eval_with_callback. En read_media el resultado
-// intermedio lo consume media.js dentro de la página. No se abre ningún chat,
+// Función autocontenida para eval_with_callback. En read_media y
+// send_message el resultado intermedio lo consumen media.js y send.js dentro
+// de la página. No se abre ningún chat,
 // no se carga historial ni se solicitan archivos a WhatsApp.
 (function readWrusp(request, origin) {
   "use strict";
@@ -17,7 +18,10 @@
   const bar = main?.querySelector("header");
   const header = titleOf(bar?.querySelector('[data-testid="conversation-info-header-chat-title"]') ||
     bar?.querySelector("span[title]") || bar?.querySelector('[dir="auto"]'));
-  const keyOf = value => typeof value === "string" ? value : value?._serialized;
+  // Las cuentas y chats llevan _serialized. Las claves de mensaje ya no, y su
+  // forma completa solo la da toString().
+  const keyOf = value => typeof value === "string" ? value : value?._serialized ||
+    (value && value.toString !== Object.prototype.toString ? String(value) : undefined);
   const pad = n => String(n).padStart(2, "0");
   const localDay = date => date.getFullYear() + "-" + pad(date.getMonth()+1) + "-" + pad(date.getDate());
   const count = n => Number.isInteger(n) && n > 0 ? Math.min(n, 1000000) : n === -1 ? 1 : 0;
@@ -32,7 +36,12 @@
   function loadedChats() {
     try {
       if (typeof window.require !== "function") return [];
-      const list = window.require("WAWebCollections")?.Chat?.getModelsArray?.();
+      // WhatsApp sirve a la vez versiones con y sin el módulo antiguo, y
+      // require lanza una excepción si no existe.
+      let collection;
+      try { collection = window.require("WAWebChatCollection")?.ChatCollection; } catch { /* la anterior */ }
+      collection ||= window.require("WAWebCollections")?.Chat;
+      const list = collection?.getModelsArray?.();
       if (!Array.isArray(list)) return [];
       const chats = [];
       for (const chat of list.slice(0, 10000)) {
@@ -95,13 +104,13 @@
   }
 
   const messages = [];
-  function add(chat, text, outgoing, author, date, attachment) {
+  function add(chat, id, text, outgoing, author, date, attachment) {
     if (typeof text !== "string" || (!attachment && !text.trim())) return;
     if (needle && !text.toLowerCase().includes(needle) &&
         !attachment?.filename?.toLowerCase().includes(needle)) return;
     if (!date || !Number.isFinite(date.getTime())) date = null;
     if (p.since && (!date || localDay(date) < p.since)) return;
-    messages.push({chat_id: chat.id, chat:chat.name, text, outgoing, sender: outgoing ? "Yo" :
+    messages.push({id: typeof id === "string" && id ? id : null, chat_id: chat.id, chat:chat.name, text, outgoing, sender: outgoing ? "Yo" :
       (typeof author === "string" && author) || (chat.group ? "Participante" : chat.name),
       timestamp: date?.toISOString() || null, attachment});
   }
@@ -109,6 +118,12 @@
   const kinds = new Map([["image","image"],["sticker","image"],["video","video"],["ptv","video"],
     ["audio","audio"],["ptt","audio"],["document","document"]]);
   const messageId = m => keyOf(m.id) || m.id?.id;
+  // En el DOM y en versiones anteriores puede figurar solo la parte corta.
+  const findMessage = (chat,id) => {
+    const list = chat.model.msgs?.getModelsArray?.() || [];
+    const matches = list.slice(-30000).filter(m => messageId(m) === id || m.id?.id === id);
+    return matches.length === 1 && !excluded(matches[0],chat) ? matches[0] : null;
+  };
   const excluded = (m,chat) => m.isViewOnce || m.isViewOnceV2 || m.mediaData?.isViewOnce ||
     m.isEphemeral || m.ephemeralDuration > 0 || m.isRevoked || m.isStatus ||
     (m.id?.remote && keyOf(m.id.remote) !== chat.id);
@@ -163,17 +178,22 @@
       text = typeof message.caption === "string" ? message.caption : "";
     }
     const date = typeof message.t === "number" ? new Date(message.t * 1000) : null;
-    add(chat,text,!!(message.id?.fromMe ?? message.fromMe),
+    add(chat,messageId(message),text,!!(message.id?.fromMe ?? message.fromMe),
       message.notifyName || keyOf(message.author),date,attachment);
   }
 
   function readMedia(chat) {
-    const list = chat.model.msgs?.getModelsArray?.() || [];
-    const matches = list.slice(-30000).filter(m => messageId(m) === p.id);
-    if (matches.length !== 1 || excluded(matches[0],chat)) return {error:"not_loaded"};
-    const kind = kinds.get(matches[0].type);
+    const message = findMessage(chat,p.id);
+    if (!message) return {error:"not_loaded"};
+    const kind = kinds.get(message.type);
     if (!kind || !request.media.includes(kind)) return {error:"media_denied"};
-    return {chat_id:chat.id, ...describe(matches[0],kind)};
+    return {chat_id:chat.id, ...describe(message,kind)};
+  }
+
+  function sendTarget(chat) {
+    if (!p.reply_to) return {chat};
+    const quoted = findMessage(chat,p.reply_to);
+    return quoted ? {chat, quoted} : {error:"reply_missing"};
   }
 
   function readPanel(chat) {
@@ -185,8 +205,7 @@
     // no se puede descartar con fiabilidad la visualización única.
     const models = new Map();
     for (const m of chat.model?.msgs?.getModelsArray?.()?.slice(-30000) || []) {
-      const key = keyOf(m.id);
-      if (key) models.set(key,m);
+      for (const key of [messageId(m), m.id?.id]) if (key) models.set(key,m);
     }
     for (const row of rows) {
       const wrapper = row.closest("[data-id]") || row;
@@ -206,7 +225,7 @@
       const meta = content.getAttribute("data-pre-plain-text");
       const author = meta.match(/\]\s*(.+?):\s*$/)?.[1];
       const outgoing = !!content.closest('.message-out, [data-id^="true_"]');
-      add(chat, textOf(text), outgoing, author, domDate(meta,row));
+      add(chat, model ? messageId(model) : wrapper.getAttribute("data-id"), textOf(text), outgoing, author, domDate(meta,row));
     }
     return rows.length > 0;
   }
@@ -234,6 +253,7 @@
     // Para el chat actual solo se lee el panel abierto. Nunca elegir una
     // conversación homónima de la colección por el título del encabezado.
     if (source === "dom" && action === "read_media") return {error:"not_loaded"};
+    if (source === "dom" && action === "send_message") return {error:"send_unsupported"};
     if (p.current || source === "dom") {
       if (!header) return {error: "no_chat"};
       if (p.chat && header !== p.chat) return {error:"not_loaded"};
@@ -252,6 +272,7 @@
         if (selected.length === 0) return {error:"not_loaded"};
       }
       if (action === "read_media") return readMedia(selected[0]);
+      if (action === "send_message") return sendTarget(selected[0]);
       let budget = 30000;
       let loaded = 0;
       for (const chat of selected) {

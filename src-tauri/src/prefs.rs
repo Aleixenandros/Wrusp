@@ -895,6 +895,7 @@ mod tests {
         cfg.ai_cli = true;
         cfg.ai_mcp = true;
         cfg.accounts[0].ai_read = true;
+        cfg.accounts[0].ai_send = true;
         cfg.accounts[0]
             .ai_media
             .insert(crate::config::MediaKind::Video);
@@ -911,6 +912,7 @@ mod tests {
             "ai_mcp",
             "ai_read",
             "ai_media",
+            "ai_send",
             "alguien",
             "download_dir",
             "log_dir",

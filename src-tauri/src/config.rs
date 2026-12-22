@@ -51,6 +51,9 @@ pub struct Account {
     pub ai_read: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ai_media: BTreeSet<MediaKind>,
+    /// Enviar mensajes en nombre del usuario. Exige además `ai_read`.
+    #[serde(default)]
+    pub ai_send: bool,
 }
 
 impl Account {
@@ -65,6 +68,7 @@ impl Account {
             open_at_start: false,
             ai_read: false,
             ai_media: BTreeSet::new(),
+            ai_send: false,
         }
     }
 }
@@ -1947,6 +1951,7 @@ pub fn restore_config_backup(app: AppHandle) -> Result<(), String> {
     for account in &mut cfg.accounts {
         account.ai_read = false;
         account.ai_media.clear();
+        account.ai_send = false;
     }
     write_config_atomic(&path, &cfg)?;
     eprintln!("wrusp: configuración recuperada de la copia de seguridad");

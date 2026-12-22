@@ -272,24 +272,24 @@
         <!-- ── Integración con IA ───────────────────────── -->
         <section class="panel" id="panel-ia" role="tabpanel" aria-labelledby="tab-ia" tabindex="0" hidden>
           <h2>Integración con IA</h2>
-          <p class="hint">Los programas que se ejecuten con tu usuario del sistema podrán consultar los chats que permitas. Tu asistente puede enviar los mensajes y archivos a su proveedor.</p>
+          <p class="hint">Los programas que se ejecuten con tu usuario del sistema podrán consultar los chats que permitas y, si lo activas, escribir en tu nombre. Tu asistente puede enviar los mensajes y archivos a su proveedor.</p>
           <label class="toggle">
             <input id="ai-mcp" type="checkbox" disabled />
             <span>Servidor MCP para asistentes de IA</span>
           </label>
           <label class="toggle">
             <input id="ai-cli" type="checkbox" disabled />
-            <span>Consultas desde la terminal (CLI)</span>
+            <span>Acceso desde la terminal (CLI)</span>
           </label>
           <div class="status" id="ai-status" hidden></div>
           <fieldset class="choices" id="ai-access">
-            <legend>Cuentas y adjuntos</legend>
-            <p class="hint">Marca una cuenta para compartir sus textos. Elige debajo qué archivos y descripciones quieres incluir. Al desmarcar la cuenta se borran sus permisos de adjuntos.</p>
+            <legend>Cuentas y permisos</legend>
+            <p class="hint">Marca una cuenta para compartir sus textos. Elige debajo si se pueden enviar mensajes y qué archivos y descripciones quieres incluir. Al desmarcar la cuenta se borran esos permisos.</p>
             <div id="ai-accounts"></div>
             <p class="hint" id="ai-scope" role="status"></p>
           </fieldset>
           <div class="status" id="ai-account-status" hidden></div>
-          <p class="hint">Los permisos se aplican al instante a las dos interfaces. Solo se leen mensajes y archivos ya cargados en WhatsApp Web. Quedan fuera los mensajes temporales y de visualización única. Wrusp no abre chats ni envía mensajes.</p>
+          <p class="hint">Los permisos se aplican al instante a las dos interfaces. Solo se leen mensajes y archivos ya cargados en WhatsApp Web. Quedan fuera los mensajes temporales y de visualización única. Con «Enviar mensajes», el programa conectado puede mandar textos a cualquier chat cargado de esa cuenta sin que Wrusp te pregunte. Un mensaje enviado no se puede retirar desde aquí.</p>
           <div class="card">
             <h3>Conectar un asistente</h3>
             <p class="hint">Elige tu cliente y copia el comando para ejecutarlo en la terminal. Después abre una sesión nueva del asistente con Wrusp en ejecución.</p>

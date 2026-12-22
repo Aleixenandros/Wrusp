@@ -1,7 +1,7 @@
 //! Una petición por conexión, con longitud acotada y plazo tanto al leer
 //! como al escribir. Cada interfaz tiene su propio canal, solo al activarla.
 //! La petición no decide de qué interfaz procede.
-use super::{reader, Channel, Error, Reply, Request};
+use super::{reader, send, Action, Channel, Error, Reply, Request};
 use crate::runtime::AppHandle;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{io, path::PathBuf, time::Duration};
@@ -11,7 +11,8 @@ use tokio::{
     time::timeout,
 };
 
-const MAX_REQUEST: usize = 32 * 1024;
+// Cabe un mensaje de tamaño máximo aunque JSON escape todos sus caracteres.
+const MAX_REQUEST: usize = 64 * 1024;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
 
@@ -62,7 +63,7 @@ impl Drop for Endpoint {
     }
 }
 
-async fn send(
+async fn write(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &impl Serialize,
     max: usize,
@@ -91,14 +92,22 @@ async fn receive<T: DeserializeOwned>(
 
 pub(super) async fn ask(channel: Channel, request: &Request) -> Reply {
     request.validate()?;
-    let result: io::Result<Reply> = timeout(DEADLINE, async {
+    // Entregada una orden de envío, perder la respuesta no significa que no
+    // se haya cumplido.
+    let mut delivered = false;
+    let result: Result<io::Result<Reply>, _> = timeout(DEADLINE, async {
         let mut stream = local::connect(channel).await?;
-        send(&mut stream, request, MAX_REQUEST).await?;
+        write(&mut stream, request, MAX_REQUEST).await?;
+        delivered = true;
         receive(&mut stream, MAX_REPLY).await
     })
-    .await
-    .map_err(|_| Error::new("timeout", "Wrusp no respondió a tiempo."))?;
-    result.map_err(|_| Error::unavailable())?
+    .await;
+    match result {
+        Ok(Ok(reply)) => reply,
+        _ if delivered && request.action == Action::SendMessage => Err(send::unknown()),
+        Ok(Err(_)) => Err(Error::unavailable()),
+        Err(_) => Err(Error::new("timeout", "Wrusp no respondió a tiempo.")),
+    }
 }
 
 pub(super) fn listen(app: &AppHandle, channel: Channel) -> io::Result<Endpoint> {
@@ -131,7 +140,7 @@ pub(super) fn listen(app: &AppHandle, channel: Channel) -> io::Result<Endpoint> 
                     }
                     let request: Request = receive(&mut stream, MAX_REQUEST).await?;
                     let reply = reader::execute(&app, channel, request).await;
-                    send(&mut stream, &reply, MAX_REPLY).await
+                    write(&mut stream, &reply, MAX_REPLY).await
                 })
                 .await;
             });

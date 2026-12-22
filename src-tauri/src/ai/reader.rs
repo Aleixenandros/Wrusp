@@ -1,6 +1,6 @@
-//! Solo se consulta la vista ya abierta. Sin navegación, clics, acceso a
+//! Solo se usa la vista ya abierta. Sin navegación, clics, acceso a
 //! perfiles ni IPC de Tauri concedida a páginas remotas.
-use super::{media, Action, Channel, Error, Reply, Request, Services};
+use super::{media, send, Action, Channel, Error, Reply, Request, Services};
 use crate::{
     config::{Account, ConfigState},
     runtime::{AppHandle, Runtime},
@@ -81,7 +81,7 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
     match request.action {
         Action::Status => {
             return Ok(
-                json!({"version":env!("CARGO_PKG_VERSION"),"authorized_accounts":accounts.len(),"read_only":true}),
+                json!({"version":env!("CARGO_PKG_VERSION"),"authorized_accounts":accounts.len(),"read_only":!accounts.iter().any(|a| a.ai_send)}),
             )
         }
         Action::ListAccounts => {
@@ -92,6 +92,7 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
                     json!({
                         "id": a.id, "name": a.name,
                         "media": a.ai_media,
+                        "send": a.ai_send,
                         "state": shell::view_state(app,&a.id).0,
                         "unread": counts.get(&a.id).copied().unwrap_or_default(),
                     })
@@ -105,6 +106,9 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
     if request.action == Action::ReadMedia && account.ai_media.is_empty() {
         return Err(media::denied());
     }
+    if request.action == Action::SendMessage && !account.ai_send {
+        return Err(send::denied());
+    }
     let view = app
         .get_webview(&shell::view_label(&account.id))
         .ok_or_else(|| Error::new("account_closed", "Abre primero la cuenta en Wrusp."))?;
@@ -114,6 +118,11 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
     query["params"]["account"] = Value::Null;
     query["media"] = json!(account.ai_media);
     let script = format!("{}({}, {})", include_str!("read.js"), query, json!(origin));
+    if request.action == Action::SendMessage {
+        // Sin la comprobación posterior de las lecturas: aunque se revoque el
+        // permiso a mitad, hay que decir qué pasó con un mensaje ya enviado.
+        return send::send_text(&view, &script, &origin, &request.params, account).await;
+    }
     let raw = if request.action == Action::ReadMedia {
         media::read_part(&view, &script, &origin, &request.params).await?
     } else {
@@ -170,6 +179,7 @@ struct Chat {
 
 #[derive(Deserialize, serde::Serialize)]
 struct Message {
+    id: Option<String>,
     chat_id: String,
     chat: String,
     sender: String,
@@ -236,6 +246,13 @@ fn decode(raw: &str, request: &Request, account: &Account) -> Reply {
         len
     } else {
         let messages = data.messages.ok_or_else(unavailable_view)?;
+        if messages
+            .iter()
+            .filter_map(|m| m.id.as_deref())
+            .any(|id| !media::valid_id(id))
+        {
+            return Err(unavailable_view());
+        }
         for attachment in messages.iter().filter_map(|m| m.attachment.as_ref()) {
             attachment.validate(account)?;
         }

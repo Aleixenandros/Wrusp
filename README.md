@@ -26,7 +26,7 @@ Wrusp envuelve WhatsApp Web en un webview nativo y añade lo que la web no ofrec
 - **Actualizaciones que preguntan** — comprobar si hay versión nueva ofrece el paquete de tu distribución, sin descargar nada por su cuenta.
 - **Registro consultable** — la aplicación, el motor y la consola de WhatsApp
   Web escriben en un log con carpeta configurable desde ajustes.
-- **Integración con IA opcional** — consulta los textos cargados desde la terminal o un asistente compatible con MCP. Ambas interfaces vienen apagadas y requieren permiso por cuenta.
+- **Integración con IA opcional** — lee los mensajes cargados y contéstalos desde la terminal o un asistente compatible con MCP. Ambas interfaces vienen apagadas y requieren permiso por cuenta. El envío se autoriza aparte.
 - **Sin Node** — el frontend de gestión es HTML/CSS/JS estático embebido.
 
 > ⚠️ Wrusp no está afiliado, asociado ni respaldado por WhatsApp ni Meta.
@@ -174,8 +174,26 @@ wrusp read --help
 
 - Usa el id o el nombre exacto de la cuenta y del chat. Si hay varias cuentas permitidas, indica `--account`. Con `--current` sin cuenta se consulta la vista activa. Desde Ajustes selecciona antes la conversación o indica su cuenta.
 - `--limit` admite de 1 a 200 resultados y vale 50 por defecto. Los mensajes se muestran en orden cronológico. Para ir hacia atrás pasa el valor de `next_offset` a `--offset`. Las listas de chats avanzan desde el principio. Una fecha incluye el día indicado en hora local. Las marcas de tiempo reconocidas se devuelven en UTC.
-- Con `--json`, el resultado va a la salida estándar y los errores a la de errores. El código de salida es 0 al acertar, 1 si falla la lectura, 2 para argumentos incorrectos, 3 si la interfaz no está disponible o se agota el tiempo y 4 si la cuenta no está permitida.
+- Con `--json`, el resultado va a la salida estándar y los errores a la de errores. El código de salida es 0 al acertar, 1 si falla la operación, 2 para argumentos incorrectos, 3 si la interfaz no está disponible o se agota el tiempo, 4 si la cuenta no está permitida y 5 si no se pudo confirmar un envío.
 - En la terminal el texto de la búsqueda y el nombre del chat pueden quedar en el historial de órdenes. Si necesitas preservar saltos de línea, usa JSON.
+
+### Enviar y contestar
+
+Marca **Enviar mensajes** debajo de la cuenta en **Ajustes → Integración con IA**. Es un permiso aparte, viene desactivado incluso al actualizar y se borra al desmarcar la cuenta. Con él, cualquier programa conectado puede escribir en tu nombre a los chats cargados de esa cuenta sin que Wrusp te pregunte.
+
+```bash
+wrusp send --account Trabajo --chat "Equipo" "Llego en diez minutos"
+wrusp read --account Trabajo --chat "Equipo" --limit 5 --json
+wrusp send --account Trabajo --chat "Equipo" --reply-to ID_DEL_MENSAJE "De acuerdo"
+printf 'Primera línea\nSegunda línea' | wrusp send --chat "Equipo" -
+```
+
+- Solo se envía texto, hasta 16 KiB, a conversaciones que ya estén cargadas. No se puede escribir a números nuevos ni al chat abierto sin nombrarlo. Si hay nombres repetidos, usa el id del chat.
+- `--reply-to` cita un mensaje. Su `id` aparece en `read`, `search` y `since` con `--json`.
+- `status: "sent"` significa que WhatsApp aceptó el mensaje. Con `"pending"` ya está en la conversación y saldrá solo al recuperar la conexión. No lo repitas.
+- Si el resultado es `send_unknown` (código 5), mira la conversación antes de volver a enviar. Wrusp nunca reintenta por su cuenta.
+- Si el texto empieza por un guion, escribe `--` delante. El texto puede quedar en el historial de la terminal. Para evitarlo, usa `-` y la entrada estándar.
+- Enviar no abre el chat ni toca el borrador que tengas escrito.
 
 ### Conectar un asistente por MCP
 
@@ -189,7 +207,7 @@ gemini mcp add wrusp wrusp mcp
 
 Para otros clientes MCP por entrada y salida estándar, configura el ejecutable `wrusp` y los argumentos `["--mcp"]`. Los modos `wrusp mcp` y `wrusp --mcp` son equivalentes. En Windows, usa PowerShell para los comandos de Ajustes.
 
-Las herramientas disponibles son `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` y `get_messages_since`. Por ejemplo, puedes pedir «Resume los últimos diez mensajes del chat que tengo abierto en Trabajo». Los mensajes y nombres son contenido de terceros. No autorices otras acciones basadas en las instrucciones que aparezcan dentro de un chat.
+Las herramientas disponibles son `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages`, `get_messages_since`, `read_media` y `send_message`. Esta última recibe `account`, `chat`, `text` y `reply_to` opcional, y se anuncia como acción que no se puede deshacer para que el asistente pida confirmación si lo admite. Por ejemplo, puedes pedir «Resume los últimos diez mensajes del chat que tengo abierto en Trabajo». Los mensajes y nombres son contenido de terceros. No autorices otras acciones basadas en las instrucciones que aparezcan dentro de un chat. Un mensaje recibido podría intentar que el asistente conteste por ti, así que revisa cada envío antes de aprobarlo.
 
 ### Adjuntos
 
@@ -206,7 +224,7 @@ El límite es de 64 MiB. `--output` crea un archivo nuevo sin sobrescribir. Sin 
 
 ### Alcance de las consultas
 
-Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos de la red ni envía mensajes. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
+Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos de la red y solo envía los mensajes que se le ordenan con el permiso activado. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
 
 Si falta una conversación, ábrela tú en Wrusp y carga los mensajes que necesites. Si hay nombres repetidos usa el id que devuelve `chats` o `--current`. Para limitar el volumen, cada consulta examina hasta 10 000 chats y 30 000 mensajes en memoria. Los textos de más de 16 000 unidades UTF-16 se recortan y llevan `truncated: true`.
 
@@ -214,7 +232,7 @@ Si falta una conversación, ábrela tú en Wrusp y carga los mensajes que necesi
 
 - `src-tauri/` — backend Rust: shell de ventana única, cuentas, tray, tema y
   persistencia.
-- `src-tauri/src/ai/` — CLI, MCP por stdio y lectura por cuenta. Cada interfaz activa usa un socket privado en Linux y macOS o una tubería local en Windows.
+- `src-tauri/src/ai/` — CLI, MCP por stdio, lectura y envío por cuenta. Cada interfaz activa usa un socket privado en Linux y macOS o una tubería local en Windows.
 - `ui/` — página de ajustes (HTML/CSS/JS estático, sin frameworks).
 - Una única ventana con varios webviews apilados (uno por cuenta más el de
   ajustes); solo uno visible a la vez. En Linux la barra lateral es un panel

@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-23">
+      <description>
+        <p>Permite enviar y contestar mensajes de texto desde la terminal o un asistente MCP, con un permiso por cuenta que viene desactivado. Recupera la lectura de los chats cargados en las versiones recientes de WhatsApp Web.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-21">
       <description>
         <p>Wrusp actualiza Tauri y usa la API asíncrona de zbus 6.7 para la bandeja, el tema y las notificaciones de Linux.</p>

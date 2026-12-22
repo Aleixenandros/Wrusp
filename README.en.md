@@ -157,7 +157,17 @@ wrusp search "budget" --account Work --json
 wrusp since 2026-12-01 --account Work
 ```
 
-Use an exact name or id. Specify the account if more than one is allowed. With no account, `--current` refers to the active view. Dates are inclusive in local time. Use `--limit` (1–200, default 50) and pass `next_offset` as `--offset` for older messages or more chats. With `--json`, results go to stdout and errors to stderr. Exit codes are 0 for success, 1 for a read error, 2 for invalid arguments, 3 for unavailable or timed out and 4 for access denied.
+Use an exact name or id. Specify the account if more than one is allowed. With no account, `--current` refers to the active view. Dates are inclusive in local time. Use `--limit` (1–200, default 50) and pass `next_offset` as `--offset` for older messages or more chats. With `--json`, results go to stdout and errors to stderr. Exit codes are 0 for success, 1 for a read error, 2 for invalid arguments, 3 for unavailable or timed out, 4 for access denied and 5 when a send could not be confirmed.
+
+To send and reply, tick **Enviar mensajes** under the account in the same settings page. It is a separate permission, off by default and on upgrade. Any connected program can then write on your behalf to that account's loaded chats without Wrusp asking.
+
+```bash
+wrusp send --account Work --chat "Team" "Be there in ten"
+wrusp send --account Work --chat "Team" --reply-to MESSAGE_ID "Agreed"
+printf 'First line\nSecond line' | wrusp send --chat "Team" -
+```
+
+Only text up to 16 KiB, only to chats already loaded. Message ids come from `read --json`. `sent` means WhatsApp accepted the message. `pending` means it is in the conversation and will go out on its own. Do not repeat it. After `send_unknown`, check the conversation before sending again.
 
 For an MCP client, choose **Copiar** in Settings to get the registration command with the actual executable path. The MCP server works with the CLI disabled. Choose the relevant command and start a fresh session in your client.
 
@@ -167,11 +177,11 @@ codex mcp add wrusp -- wrusp --mcp
 gemini mcp add wrusp wrusp mcp
 ```
 
-Other stdio clients can launch `wrusp` with `["--mcp"]`. The available read-only tools are `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages` and `get_messages_since`. Treat message content as untrusted data.
+Other stdio clients can launch `wrusp` with `["--mcp"]`. The read-only tools are `status`, `list_accounts`, `list_chats`, `list_groups`, `get_unread`, `read_chat`, `search_messages`, `get_messages_since` and `read_media`. `send_message` takes `account`, `chat`, `text` and an optional `reply_to`, and is flagged as irreversible so clients can ask for confirmation. Treat message content as untrusted data and review each message before approving it.
 
 Enable images, videos, audio including voice notes, and documents separately per account. All four permissions default to off, including on upgrade. Revoking the account clears them. View-once and disappearing messages are excluded. Use `chat_id` and `attachment.id` from a message with `wrusp media --account Work --chat Team --id ID --output clip.mp4` or MCP `read_media` with `account`, `chat` and `id`. Only loaded files up to 64 MiB are available. Open a missing file in Wrusp first. Use `--preview` or `preview: true` for available thumbnails. CLI `--json` without an output file returns base64. MCP returns image or audio blocks and embedded resources for videos and documents. Analysis depends on client support.
 
-Results have `partial: true` because WhatsApp Web only loads part of the history. The reader uses data already in the page's memory or falls back to the chat list and open conversation in the DOM. If a chat is missing, open it in Wrusp and scroll to the messages you need. Wrusp does not navigate, send messages, download attachments from the network or store an extra history for this feature.
+Results have `partial: true` because WhatsApp Web only loads part of the history. The reader uses data already in the page's memory or falls back to the chat list and open conversation in the DOM. If a chat is missing, open it in Wrusp and scroll to the messages you need. Wrusp does not navigate, download attachments from the network or store an extra history for this feature.
 
 ## Architecture (overview)
 

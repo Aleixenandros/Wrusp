@@ -1,15 +1,15 @@
 //! Con argumentos de consulta el proceso termina aquí, sin arrancar GTK.
-use super::{ipc, mcp, media, Action, Channel, Error, Params, Reply, Request};
+use super::{ipc, mcp, media, send, Action, Channel, Error, Params, Reply, Request};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
     name = "wrusp",
     version,
-    about = "Sin argumentos abre Wrusp. Consultas de solo lectura sobre WhatsApp Web.\nActiva cada interfaz y elige las cuentas en Ajustes → Integración con IA."
+    about = "Sin argumentos abre Wrusp. Consulta y contesta mensajes de WhatsApp Web.\nActiva cada interfaz y elige las cuentas en Ajustes → Integración con IA."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -67,6 +67,20 @@ enum Command {
         current: bool,
         #[command(flatten)]
         page: Page,
+    },
+    /// Envía un mensaje de texto a un chat cargado. Necesita el permiso «Enviar mensajes» de la cuenta.
+    Send {
+        /// Texto del mensaje. Con «-» se lee de la entrada estándar.
+        text: String,
+        /// Id o nombre exacto de la cuenta.
+        #[arg(long)]
+        account: Option<String>,
+        /// Id o nombre exacto del chat.
+        #[arg(long)]
+        chat: String,
+        /// Responde citando el mensaje con este id, que aparece en read --json.
+        #[arg(long, value_name = "ID")]
+        reply_to: Option<String>,
     },
     /// Servidor MCP por entrada y salida estándar.
     #[command(long_flag = "mcp")]
@@ -168,6 +182,21 @@ impl Command {
                     chat: Some(chat),
                     id: Some(id),
                     preview,
+                    ..Params::default()
+                },
+            ),
+            Self::Send {
+                text,
+                account,
+                chat,
+                reply_to,
+            } => (
+                SendMessage,
+                Params {
+                    account,
+                    chat: Some(chat),
+                    text: Some(text),
+                    reply_to,
                     ..Params::default()
                 },
             ),
@@ -274,11 +303,26 @@ fn render(data: &Value) -> String {
             plain(&data["path"]),
             data["size"]
         );
+    } else if data["status"].is_string() {
+        return format!(
+            "{} {}",
+            if data["status"] == "sent" {
+                "Enviado a"
+            } else {
+                "Pendiente de salir, no lo repitas. Está en la conversación con"
+            },
+            plain(&data["chat"])
+        );
     } else {
         return format!(
-            "Wrusp {} · {} cuentas autorizadas · solo lectura",
+            "Wrusp {} · {} cuentas autorizadas · {}",
             plain(&data["version"]),
-            data["authorized_accounts"]
+            data["authorized_accounts"],
+            if data["read_only"] == true {
+                "solo lectura"
+            } else {
+                "lectura y envío"
+            }
         );
     }
     if output.is_empty() {
@@ -328,6 +372,7 @@ fn fail(err: Error, json_output: bool) -> ! {
         "invalid_arguments" => 2,
         "unavailable" | "timeout" => 3,
         "access_denied" => 4,
+        "send_unknown" => 5,
         _ => 1,
     };
     if json_output {
@@ -347,7 +392,7 @@ pub fn run_if_requested() {
     }
     #[cfg(windows)]
     super::ipc::attach_console();
-    let cli = Cli::try_parse().unwrap_or_else(|e| {
+    let mut cli = Cli::try_parse().unwrap_or_else(|e| {
         if e.use_stderr() && std::env::args_os().any(|a| a == "--json") {
             fail(Error::invalid(&e.to_string()), true)
         }
@@ -361,11 +406,29 @@ pub fn run_if_requested() {
         Command::Media { output, .. } => output.clone(),
         _ => None,
     };
+    if let Command::Send { text, .. } = &mut cli.command {
+        if text == "-" {
+            text.clear();
+            // Un byte de más basta para que la validación lo rechace.
+            if io::stdin()
+                .take(send::MAX_TEXT as u64 + 1)
+                .read_to_string(text)
+                .is_err()
+            {
+                fail(
+                    Error::invalid("La entrada no es texto UTF-8 o supera 16 KiB."),
+                    cli.json,
+                );
+            }
+        }
+    }
     if let Some(request) = cli.command.request() {
         let reply = if request.action == Action::ReadMedia {
             runtime
                 .block_on(media::retrieve(Channel::Cli, request))
                 .and_then(|item| save(item, path.as_deref()))
+        } else if request.action == Action::SendMessage {
+            runtime.block_on(send::submit(Channel::Cli, &request))
         } else {
             runtime.block_on(ipc::ask(Channel::Cli, &request))
         }
@@ -417,6 +480,19 @@ mod tests {
         assert_eq!(r.params.limit, Some(17));
         assert!(cli.json);
         assert!(Cli::try_parse_from(["wrusp", "read", "--current", "--chat", "A"]).is_err());
+        let send = ["wrusp", "send", "--chat", "1@c.us", "--reply-to", "m"];
+        let r = Cli::try_parse_from(send.into_iter().chain(["Vale, voy"]))
+            .unwrap()
+            .command
+            .request()
+            .unwrap();
+        assert_eq!(r.action, Action::SendMessage);
+        assert_eq!(r.params.text.as_deref(), Some("Vale, voy"));
+        assert_eq!(r.params.reply_to.as_deref(), Some("m"));
+        assert!(r.validate().is_ok());
+        // Una opción mal escrita no puede acabar enviándose como texto.
+        assert!(Cli::try_parse_from(send.into_iter().chain(["--jsno"])).is_err());
+        assert!(Cli::try_parse_from(["wrusp", "send", "hola"]).is_err());
         assert!(!plain(&json!("\u{1b}[1m\n")).contains('\u{1b}'));
     }
 }

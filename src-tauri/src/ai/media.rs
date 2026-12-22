@@ -42,7 +42,7 @@ fn valid_mime(mime: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/+.-_".contains(&b))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control)
 }
 

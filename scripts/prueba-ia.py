@@ -63,11 +63,45 @@ const models = [
   model("4@c.us","EXCLUIDO",{isLocked:true}),
   model("5@g.us","EXCLUIDO",{ephemeralDuration:99}),
   model("6@broadcast","EXCLUIDO"),
-  model("7@c.us","Vacío",{msgs:{getModelsArray:()=>[]}})
+  model("7@c.us","Vacío",{msgs:{getModelsArray:()=>[]}}),
+  model("8@g.us","Anuncios",{canSend:false})
 ];
-if (location.pathname === "/models") window.require = name => {
- if (name !== "WAWebCollections") throw Error();
- return {Chat:{getModelsArray:()=>models}};
+// Con la forma de los módulos de WhatsApp Web: sendTextMsgToChat avisa del id
+// al crear el mensaje y resuelve cuando el servidor contesta.
+class MsgKey {
+ constructor(id,fromMe) { Object.assign(this,{id,fromMe,remote:{_serialized:"9@c.us"}}); this.$1 = [fromMe,"9@c.us",id].join("_"); }
+ toString() { return this.$1; }
+}
+const ana = [{id:new MsgKey("P1",false),type:"chat",t:1797771600,body:"¿Vienes?"},
+  {id:new MsgKey("P2",false),type:"chat",t:1797771601,body:"PREGUNTA",subtype:"no"}];
+models.push(model("9@c.us","Ana",{canSend:true,msgs:{getModelsArray:()=>ana}}));
+const modules = {
+ WAWebCollections:{Chat:{getModelsArray:()=>models}},
+ WAWebMsgReply:{canReplyMsg:m=>m.subtype !== "no"},
+ WAWebSendMsgResultAction:{SendMsgResult:{OK:"OK",ERROR_UNKNOWN:"ERROR_UNKNOWN"}},
+ WAWebSendTextMsgChatAction:{async sendTextMsgToChat(chat,body,{quotedMsg,onMsgKeyCreated}) {
+  await null;
+  if (body === "sin id") return new Promise(()=>{});
+  if (body === "rechazo") throw Error();
+  const n = "N" + chat.msgs.getModelsArray().length;
+  const id = new MsgKey(n,true);
+  chat.msgs.getModelsArray().push({id,type:"chat",t:1797771700,
+    body:body + (quotedMsg ? " > " + quotedMsg.body : "")});
+  onMsgKeyCreated(id);
+  if (body === "sin red") return new Promise(()=>{});
+  await new Promise(r => setTimeout(r,150));
+  return {messageSendResult:body === "error" ? "ERROR_UNKNOWN" : "OK"};
+ }}
+};
+// WhatsApp sirve versiones con WAWebCollections y otras solo con el módulo nuevo.
+if (location.pathname === "/nuevo") {
+ modules.WAWebChatCollection = {ChatCollection:modules.WAWebCollections.Chat};
+ delete modules.WAWebCollections;
+}
+if (location.pathname === "/viejo") delete modules.WAWebSendTextMsgChatAction;
+if (location.pathname !== "/dom") window.require = name => {
+ if (!modules[name]) throw Error();
+ return modules[name];
 };
 </script></html>""".encode()
 
@@ -85,8 +119,8 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def run(env, *args, code=0):
-    result = subprocess.run([BIN, *args], env=env, input="", text=True,
+def run(env, *args, code=0, stdin=""):
+    result = subprocess.run([BIN, *args], env=env, input=stdin, text=True,
                             capture_output=True, timeout=15)
     assert result.returncode == code, (args, result)
     assert "EXCLUIDO" not in result.stdout, args
@@ -97,14 +131,14 @@ def run(env, *args, code=0):
 
 
 @contextlib.contextmanager
-def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, media=()):
+def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, media=(), send=False, page=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = os.environ.copy()
         for folder in ("data", "state", "cache", "config"):
             env["XDG_" + folder.upper() + "_HOME"] = str(root / folder)
             (root / folder).mkdir()
-        path = "models" if models else "dom"
+        path = page or ("models" if models else "dom")
         env["WRUSP_TEST_URL"] = f"http://127.0.0.1:{server.server_port}/{path}"
         cfg = {"accounts": [
             {"id": str(uuid.uuid4()), "name": "Trabajo"},
@@ -113,6 +147,8 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, 
         if not defaults:
             cfg.update(ai_cli=cli, ai_mcp=mcp)
             cfg["accounts"][0]["ai_read"] = grant
+            if send:
+                cfg["accounts"][0]["ai_send"] = True
             if media:
                 cfg["accounts"][0]["ai_media"] = list(media)
         (root / "data/wrusp").mkdir()
@@ -138,11 +174,11 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, 
                 except subprocess.TimeoutExpired:
                     proc.kill()
         logs = (root / "state/wrusp/logs/wrusp.log").read_text(errors="replace")
-        for text in ("Texto de prueba", "Presupuesto final", "segunda línea"):
+        for text in ("Texto de prueba", "Presupuesto final", "segunda línea", "Llego en diez"):
             assert text not in logs, "Contenido del chat en el registro"
 
 
-def test_mcp(env, media=False):
+def test_mcp(env, media=False, send=False):
     with subprocess.Popen([BIN, "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True) as proc:
         def rpc(num, method, **params):
@@ -165,7 +201,21 @@ def test_mcp(env, media=False):
             assert hello["result"]["serverInfo"]["name"] == "wrusp", hello
             rpc(None,"notifications/initialized")
             tools = rpc(2,"tools/list")["result"]["tools"]
-            assert len(tools) == 9 and all(t["annotations"]["readOnlyHint"] for t in tools)
+            assert len(tools) == 10
+            for t in tools:
+                hints = t["annotations"]
+                writes = t["name"] == "send_message"
+                assert hints["readOnlyHint"] != writes and hints["destructiveHint"] == writes, t
+            message = {"account":"Trabajo","chat":"9@c.us","text":"Voy","reply_to":"false_9@c.us_P1"}
+            reply = rpc(8,"tools/call",name="send_message",arguments=message)["result"]
+            if send:
+                sent = reply["structuredContent"]
+                assert sent["status"] == "sent" and sent["reply_to"] == "false_9@c.us_P1", reply
+                last = rpc(9,"tools/call",name="read_chat",arguments={"chat":"Ana","limit":1})
+                last = last["result"]["structuredContent"]["messages"][0]
+                assert last["text"] == "Voy > ¿Vienes?" and last["id"] == sent["id"] and last["outgoing"], last
+                return
+            assert reply["structuredContent"]["error"]["code"] == "access_denied", reply
             if media:
                 for num,(key,block) in enumerate([("foto","image"),("nota","audio"),("pdf","resource"),("clip","resource")],10):
                     reply = rpc(num,"tools/call",name="read_media",arguments={"chat":"Familia","id":key})["result"]
@@ -226,15 +276,15 @@ def main():
             test_mcp(env)
             print("Bien · MCP, negociación, catálogo, consultas, errores e independencia de la CLI")
         with app(server,models=True,cli=True,mcp=True) as env:
-            assert len(run(env,"groups","--json")["chats"]) == 1
-            assert len(run(env,"chats","--json")["chats"]) == 4
+            assert len(run(env,"groups","--json")["chats"]) == 2
+            assert len(run(env,"chats","--json")["chats"]) == 6
             assert run(env,"read","--chat","Juan","--json",code=1)["error"]["code"] == "ambiguous"
             assert run(env,"read","--chat","Vacío","--json",code=1)["error"]["code"] == "not_loaded"
             out = run(env,"read","--chat","2@c.us","--limit","1","--json")
             assert out["next_offset"] == 1 and out["source"] == "memory"
             page = run(env,"read","--chat","2@c.us","--limit","1","--offset","1","--json")
             assert page["messages"][0]["text"] == "Presupuesto del lunes"
-            assert len(run(env,"search","PRESUPUESTO","--json")["messages"]) == 6
+            assert len(run(env,"search","PRESUPUESTO","--json")["messages"]) == 8
             assert len(run(env,"since","2026-12-20","--chat","Familia","--json")["messages"]) == 1
             test_mcp(env)
             print("Bien · dos interfaces, modelos cargados, duplicados, búsqueda y paginación")
@@ -257,6 +307,41 @@ def main():
                 assert len(run(env,"search",word,"--json")["messages"]) == 1
             test_mcp(env,media=True)
             print("Bien · cuatro tipos por MCP, descripciones y exclusión de visualización única")
+        with app(server,cli=True,mcp=True,send=True,page="nuevo") as env:
+            assert not run(env,"status","--json")["read_only"]
+            assert run(env,"accounts","--json")["accounts"][0]["send"]
+            texts = lambda: [m["text"] for m in run(env,"read","--chat","Ana","--json")["messages"]]
+            before = texts()
+            send = ["send","--json","--chat"]
+            for args, code, error in (
+                (["Juan","hola"],1,"ambiguous"),
+                (["Nadie","hola"],1,"not_loaded"),
+                (["4@c.us","hola"],1,"not_loaded"),
+                (["Anuncios","hola"],1,"send_denied"),
+                (["Ana","hola","--reply-to","otro"],1,"reply_missing"),
+                (["Ana","hola","--reply-to","P2"],1,"reply_denied"),
+                (["Ana","hola","--account","Personal"],4,"access_denied"),
+                (["Ana","rechazo"],1,"send_failed"),
+                (["Ana","sin id"],5,"send_unknown"),
+                (["Ana"," "],2,"invalid_arguments"),
+            ):
+                assert run(env,*send,*args,code=code)["error"]["code"] == error, args
+            assert texts() == before, "Un envío rechazado llegó al chat"
+            out = run(env,*send,"Ana","-",stdin="Llego en diez\r\nminutos '); window.close(); // 🍊\n")
+            assert out["status"] == "sent" and out["chat_id"] == "9@c.us" and out["id"], out
+            assert texts() == before + ["Llego en diez\nminutos '); window.close(); // 🍊\n"], texts()
+            assert "Enviado a Ana" in run(env,"send","--chat","9@c.us","Vale")
+            assert run(env,*send,"Ana","sin red")["status"] == "pending"
+            assert run(env,*send,"Ana","error",code=1)["error"]["code"] == "send_failed"
+            assert len(texts()) == len(before) + 4, "Mensajes duplicados o perdidos"
+            print("Bien · envío por la CLI, destinatarios, errores, pendientes y sin duplicados")
+            test_mcp(env,send=True)
+            print("Bien · respuesta citada por MCP")
+        with app(server,cli=True,send=True,page="viejo") as env:
+            assert run(env,"send","--chat","Ana","hola","--json",code=1)["error"]["code"] == "send_unsupported"
+        with app(server,cli=True,send=True) as env:
+            assert run(env,"send","--chat","Familia","hola","--json",code=1)["error"]["code"] == "send_unsupported"
+            print("Bien · sin las funciones de WhatsApp Web no se envía nada")
         server.shutdown()
 
 
