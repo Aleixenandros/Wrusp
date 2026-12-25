@@ -370,6 +370,9 @@ pub(crate) fn ahora_local() -> (u8, u16) {
 }
 
 /// La próxima vez que den las `hora` en punto, en hora local.
+///
+/// Fuera de Unix no hay hora local a mano y `hora` no se mira: doce horas.
+#[cfg_attr(not(unix), allow(unused_variables))]
 pub(crate) fn proxima_hora(hora: i32) -> std::time::SystemTime {
     #[cfg(unix)]
     unsafe {

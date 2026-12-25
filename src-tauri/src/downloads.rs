@@ -118,6 +118,7 @@ impl Registro {
     }
 
     /// El servidor ha dicho cuánto ocupa lo que el motor escribe en `ruta`.
+    #[cfg(any(target_os = "linux", test))]
     pub fn anunciar(&mut self, ruta: &str, bytes: u64) {
         if let Some(op) = self
             .operaciones
@@ -129,6 +130,7 @@ impl Registro {
     }
 
     /// El motor dice que la descarga que escribía en `ruta` ha fallado.
+    #[cfg(any(target_os = "linux", test))]
     pub fn marcar_fallo(&mut self, ruta: &str) {
         if let Some(op) = self
             .operaciones

@@ -48,6 +48,7 @@ const MB: u64 = 1024 * 1024;
 
 /// Punto de entrega «donde toque»: lo pegado no tiene coordenadas, así que va
 /// al elemento con el foco (la caja del chat abierto).
+#[cfg(target_os = "linux")]
 const DONDE_TOCA: i64 = -1;
 
 /// Número del lote siguiente. Uno por gesto, para toda la ejecución: la
@@ -57,6 +58,7 @@ static LOTE: AtomicU64 = AtomicU64::new(1);
 /// Lo que se entrega a la vista: un fichero del disco o unos bytes en memoria.
 enum Entrada {
     Ruta(PathBuf),
+    #[cfg(any(target_os = "linux", test))]
     Bytes {
         nombre: String,
         tipo: String,
@@ -189,6 +191,7 @@ fn empujar_lote(eval: &mut dyn FnMut(String) -> bool, lote: u64, entradas: Vec<E
                 ruta.display().to_string(),
                 empujar_fichero(eval, lote, indice, &ruta),
             ),
+            #[cfg(any(target_os = "linux", test))]
             Entrada::Bytes {
                 nombre,
                 tipo,

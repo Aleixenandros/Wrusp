@@ -20,13 +20,17 @@
 use crate::config::ConfigState;
 use crate::runtime::AppHandle;
 use serde::Serialize;
+#[cfg(any(target_os = "linux", test))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(target_os = "linux", test))]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 use tauri::Manager;
 
 const VARIABLE: &str = "WRUSP_GUARDAR_MEDIOS_FALLIDOS";
+#[cfg(target_os = "linux")]
 const MAX_BASE64: usize = 64 * 1024 * 1024 / 3 * 4 + 8;
 
 /// Volcados por ejecución, entre todas las cuentas.
@@ -35,6 +39,7 @@ pub const MAXIMO: usize = 5;
 /// Las plazas de la sesión. Una se toma **antes** de pedirle los bytes a la
 /// página y se devuelve si al final no se escribe nada.
 struct Cupo {
+    #[cfg(any(target_os = "linux", test))]
     tomadas: AtomicUsize,
     guardados: AtomicUsize,
 }
@@ -42,11 +47,13 @@ struct Cupo {
 impl Cupo {
     const fn nuevo() -> Self {
         Self {
+            #[cfg(any(target_os = "linux", test))]
             tomadas: AtomicUsize::new(0),
             guardados: AtomicUsize::new(0),
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn reservar(&self) -> bool {
         let mut tomadas = self.tomadas.load(Ordering::SeqCst);
         while tomadas < MAXIMO {
@@ -63,6 +70,7 @@ impl Cupo {
         false
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn liberar(&self) {
         let mut tomadas = self.tomadas.load(Ordering::SeqCst);
         while tomadas > 0 {
@@ -78,6 +86,7 @@ impl Cupo {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn confirmar(&self) {
         self.guardados.fetch_add(1, Ordering::SeqCst);
     }
@@ -90,6 +99,7 @@ impl Cupo {
 static CUPO: Cupo = Cupo::nuevo();
 
 /// Para que dos volcados del mismo segundo no se llamen igual.
+#[cfg(any(target_os = "linux", test))]
 static SERIE: AtomicU64 = AtomicU64::new(1);
 
 /// ¿Lo fuerza el entorno, diga lo que diga el interruptor?
@@ -98,6 +108,7 @@ fn forzado() -> bool {
 }
 
 /// ¿Está activado el volcado? Por el interruptor de ajustes o por el entorno.
+#[cfg(target_os = "linux")]
 pub fn activo(app: &AppHandle) -> bool {
     forzado()
         || app
@@ -248,6 +259,7 @@ fn volcar(app: &AppHandle, dir: &Path, id: &str, base64: &str) {
 
 /// Descodifica el medio que entregó la página y lo deja en `dir`, en un
 /// fichero nuevo: nunca encima de otro.
+#[cfg(any(target_os = "linux", test))]
 fn escribir_volcado(dir: &Path, id: &str, base64: &str) -> Result<(PathBuf, usize), String> {
     let bytes =
         crate::clipboard::desde_base64(base64).ok_or_else(|| "base64 ilegible".to_string())?;

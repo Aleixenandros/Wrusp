@@ -1241,6 +1241,7 @@ pub fn unique_path(path: PathBuf) -> PathBuf {
 /// limpian y se quitan los repetidos conservando el orden de preferencia.
 /// Inglés se añade al final: casi siempre está instalado y es el idioma en el
 /// que se escriben la mitad de los mensajes técnicos.
+#[cfg(target_os = "linux")]
 pub fn spell_check_languages() -> Vec<String> {
     let mut crudos = Vec::new();
     // `LANGUAGE` trae una lista de preferencias separada por `:`; el resto,
@@ -1258,6 +1259,7 @@ pub fn spell_check_languages() -> Vec<String> {
 ///
 /// Parte también por `:`, que es como `LANGUAGE` separa sus preferencias: así
 /// da igual de qué variable venga cada valor.
+#[cfg(any(target_os = "linux", test))]
 fn normalize_languages(crudos: &[String]) -> Vec<String> {
     let mut salida: Vec<String> = Vec::new();
     for crudo in crudos.iter().flat_map(|c| c.split(':')) {

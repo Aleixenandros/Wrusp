@@ -829,6 +829,7 @@ fn apply_zoom_step(app: &AppHandle, step: &str) {
 /// Entrada de las notificaciones que WebKit nos entrega, tanto las que nacen en
 /// la página como las del service worker —la vía real de WhatsApp—. Salta al
 /// hilo principal porque la señal llega desde el suyo.
+#[cfg(target_os = "linux")]
 pub fn notify_from_webkit(app: &AppHandle, account_id: &str, title: &str, body: &str) {
     let app = app.clone();
     let (account_id, title, body) = (account_id.to_string(), title.to_string(), body.to_string());
@@ -841,6 +842,7 @@ pub fn notify_from_webkit(app: &AppHandle, account_id: &str, title: &str, body: 
 /// Un aviso solo es redundante si el usuario está mirando ahora mismo la
 /// cuenta que lo produjo. «Ventana visible» no basta: puede estar tapada, en
 /// segundo plano o en otro escritorio.
+#[cfg(any(target_os = "linux", test))]
 fn notification_is_redundant(window_focused: bool, active_account: &str, account_id: &str) -> bool {
     window_focused && active_account == account_id
 }
@@ -849,6 +851,7 @@ fn notification_is_redundant(window_focused: bool, active_account: &str, account
 ///
 /// El título que manda WhatsApp Web es el nombre del contacto y el cuerpo, el
 /// mensaje. No se avisa de la cuenta que estás mirando: ya la tienes delante.
+#[cfg(target_os = "linux")]
 fn notify(app: &AppHandle, account_id: &str, title: &str, body: &str) {
     let (enabled, detail, accounts, franja) = {
         let state = app.state::<ConfigState>();
@@ -918,6 +921,7 @@ fn notify(app: &AppHandle, account_id: &str, title: &str, body: &str) {
 /// modo privado cambiaba el texto del mensaje y dejaba a la vista quién
 /// escribía y a qué cuenta. El aviso sigue sabiendo de qué cuenta es —al
 /// pulsarlo se abre esa—, pero no lo dice.
+#[cfg(any(target_os = "linux", test))]
 fn notification_text(
     detail: crate::config::NotificationDetail,
     title: &str,

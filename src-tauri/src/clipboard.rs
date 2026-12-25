@@ -24,6 +24,7 @@ use crate::runtime::Runtime;
 
 /// Tope de lo que se pasa por la vista: en base64 son cuatro tercios de esto
 /// en un solo valor de JavaScript. Una foto de WhatsApp no se acerca.
+#[cfg(target_os = "linux")]
 const MAX_IMAGEN: usize = 32 * 1024 * 1024;
 
 /// Script inyectado en las vistas de cuenta.
@@ -86,6 +87,7 @@ pub const SCRIPT: &str = r#"(function () {
 
 /// Decodifica base64 estándar; devuelve `None` si aparece un carácter que no
 /// pertenece al alfabeto.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn desde_base64(texto: &str) -> Option<Vec<u8>> {
     // Tabla de 256 entradas en vez de buscar cada carácter en el alfabeto: un
     // volcado de 64 MB son 85 millones de caracteres (ADR-048).

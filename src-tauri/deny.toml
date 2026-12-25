@@ -8,11 +8,17 @@
 # para GTK3, `proc-macro-error` y las `unic-*`. Con Tauri 2.13 y gtk 0.19
 # dejaron de estar en el árbol y se retiraron (12-12-2026): una excepción que
 # ya no casa con nada es una puerta abierta para el día que vuelva.
+#
+# El alcance va escrito: cargo-deny cambió el valor por defecto a solo las
+# dependencias directas, y el CI dejó de mirar el resto del árbol sin decirlo
+# (visto el 25-12-2026, porque daba estas excepciones por sobrantes).
+unmaintained = "all"
+unsound = "all"
 ignore = [
   # zvariant, zvariant_derive y zbus_names se fundieron en zbus 6 y sus crates
-  # sueltos se archivaron (2026-10-16). Wrusp va con zbus 5 porque
-  # tauri-plugin-single-instance 2.5.x exige `zbus ^5.9`; migrar cuando ese
-  # plugin salte a zbus 6. Detectado 2026-10-23 en los PR de Dependabot #23 y #24.
+  # sueltos se archivaron (2026-10-16). Wrusp ya usa zbus 6, pero
+  # tauri-plugin-single-instance exige `zbus ^5.9` y los trae: retirar cuando
+  # ese plugin salte a zbus 6.
   "RUSTSEC-2026-0370",
   "RUSTSEC-2026-0371",
   "RUSTSEC-2026-0372",
@@ -24,7 +30,6 @@ allow = [
   "MIT",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
-  "BSD-2-Clause",
   "BSD-3-Clause",
   "ISC",
   "Zlib",
@@ -33,9 +38,7 @@ allow = [
   "CC0-1.0",
   "0BSD",
   # gtk-rs y bindings del sistema
-  "LGPL-2.1",
   "LGPL-2.1-or-later",
-  "LGPL-3.0",
 ]
 confidence-threshold = 0.8
 

@@ -128,7 +128,20 @@ jobs:
 
       - name: cargo clippy (pedantic, advisory)
         working-directory: src-tauri
-        run: cargo clippy --all-targets --locked -- -W clippy::pedantic
+        # Solo el recuento, sin repetidos, al resumen de la ejecución: el
+        # listado entero eran ocho mil líneas que tapaban lo demás. Para verlo,
+        # `cargo clippy --all-targets -- -W clippy::pedantic` en local.
+        run: |
+          cargo clippy --all-targets --locked --quiet --message-format=json -- -W clippy::pedantic > pedantic.json
+          jq -r 'select(.reason == "compiler-message") | .message | select(.code != null)
+                 | "\(.code.code)\t\(.spans[0].file_name):\(.spans[0].line_start):\(.spans[0].column_start)"' pedantic.json \
+            | sort -u | cut -f1 | uniq -c | sort -rn > pedantic.txt
+          {
+            echo "### Clippy pedantic (informativo): $(awk '{n += $1} END {print n + 0}' pedantic.txt) avisos"
+            echo '```'
+            cat pedantic.txt
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
         continue-on-error: true
 
   # ── Bancos de página ──────────────────────────────────────────────
