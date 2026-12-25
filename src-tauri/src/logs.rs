@@ -290,110 +290,112 @@ impl Lineas {
     }
 }
 
-/// Hora local `HH:MM:SS`, sin dependencias.
-pub(crate) fn hora_local() -> String {
+/// Segundos desde 1970 de un instante.
+fn segundos(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Un instante, en segundos desde 1970, desglosado en la hora local del equipo.
+fn desglose_local(secs: i64) -> Option<libc::tm> {
+    let instante = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     #[cfg(unix)]
-    unsafe {
-        let ahora = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&ahora, &mut tm).is_null() {
-            return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    let bien = unsafe { !libc::localtime_r(&instante, &mut tm).is_null() };
+    #[cfg(windows)]
+    let bien = unsafe { libc::localtime_s(&mut tm, &instante) == 0 };
+    bien.then_some(tm)
+}
+
+/// El camino contrario: normaliza los campos (fin de mes, de año) y devuelve
+/// los segundos desde 1970.
+fn desde_local(tm: &mut libc::tm) -> Option<u64> {
+    #[cfg(unix)]
+    let t = unsafe { libc::mktime(tm) };
+    #[cfg(windows)]
+    let t = {
+        // `libc` no la declara para Windows. Está en el mismo runtime de C que
+        // `localtime_s`; `mktime` a secas es una función en línea de su cabecera.
+        extern "C" {
+            #[link_name = "_mktime64"]
+            fn mktime(tm: *mut libc::tm) -> i64;
         }
+        unsafe { mktime(tm) }
+    };
+    u64::try_from(t).ok().filter(|t| *t > 0)
+}
+
+/// Hora local `HH:MM:SS`.
+pub(crate) fn hora_local() -> String {
+    match desglose_local(segundos(std::time::SystemTime::now())) {
+        Some(tm) => format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec),
+        None => fecha_utc()[11..19].to_string(),
     }
-    fecha_utc()[11..19].to_string()
 }
 
 /// Hora local «HH:MM» de un instante (la del «No molestar» del menú).
 pub(crate) fn hora_minutos(t: std::time::SystemTime) -> String {
-    let secs = t
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    #[cfg(unix)]
-    unsafe {
-        let instante = secs as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&instante, &mut tm).is_null() {
-            return format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+    let secs = segundos(t);
+    match desglose_local(secs) {
+        Some(tm) => format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
+        None => {
+            let resto = secs.rem_euclid(86400);
+            format!("{:02}:{:02} UTC", resto / 3600, resto % 3600 / 60)
         }
     }
-    let resto = secs.rem_euclid(86400);
-    format!("{:02}:{:02} UTC", resto / 3600, resto % 3600 / 60)
 }
 
 /// Fecha y hora local «AAAA-MM-DD HH:MM» de un instante (la de la copia de
 /// seguridad y la de los medios de diagnóstico en ajustes).
 pub(crate) fn fecha_local(t: std::time::SystemTime) -> String {
-    let secs = t
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    #[cfg(unix)]
-    unsafe {
-        let instante = secs as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&instante, &mut tm).is_null() {
-            return format!(
-                "{:04}-{:02}-{:02} {:02}:{:02}",
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                tm.tm_hour,
-                tm.tm_min
-            );
-        }
+    match desglose_local(segundos(t)) {
+        Some(tm) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min
+        ),
+        None => fecha_utc()[..16].to_string(),
     }
-    let _ = secs;
-    fecha_utc()[..16].to_string()
 }
 
 /// Día de la semana (0 = lunes … 6 = domingo) y minuto del día, en hora
 /// local: lo que hace falta para saber si se está en una franja de silencio.
 pub(crate) fn ahora_local() -> (u8, u16) {
-    #[cfg(unix)]
-    unsafe {
-        let ahora = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&ahora, &mut tm).is_null() {
-            // `tm_wday` cuenta desde el domingo.
-            let dia = ((tm.tm_wday + 6) % 7) as u8;
-            return (dia, (tm.tm_hour * 60 + tm.tm_min) as u16);
-        }
+    let secs = segundos(std::time::SystemTime::now());
+    if let Some(tm) = desglose_local(secs) {
+        // `tm_wday` cuenta desde el domingo.
+        let dia = ((tm.tm_wday + 6) % 7) as u8;
+        return (dia, (tm.tm_hour * 60 + tm.tm_min) as u16);
     }
     // Sin hora local, la UTC: el 1 de enero de 1970 fue jueves.
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let dia = ((secs / 86400 + 3) % 7) as u8;
     (dia, ((secs % 86400) / 60) as u16)
 }
 
 /// La próxima vez que den las `hora` en punto, en hora local.
-///
-/// Fuera de Unix no hay hora local a mano y `hora` no se mira: doce horas.
-#[cfg_attr(not(unix), allow(unused_variables))]
 pub(crate) fn proxima_hora(hora: i32) -> std::time::SystemTime {
-    #[cfg(unix)]
-    unsafe {
-        let ahora = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if !libc::localtime_r(&ahora, &mut tm).is_null() {
-            let ya_paso = tm.tm_hour >= hora;
-            tm.tm_hour = hora;
-            tm.tm_min = 0;
-            tm.tm_sec = 0;
-            tm.tm_isdst = -1; // que `mktime` decida si hay horario de verano
-            if ya_paso {
-                tm.tm_mday += 1; // `mktime` normaliza fin de mes y de año
-            }
-            let t = libc::mktime(&mut tm);
-            if t > 0 {
-                return std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64);
-            }
-        }
+    let ahora = std::time::SystemTime::now();
+    siguiente_en_punto(segundos(ahora), hora)
+        .map(|t| std::time::UNIX_EPOCH + std::time::Duration::from_secs(t))
+        // Sin hora local, doce horas.
+        .unwrap_or(ahora + std::time::Duration::from_secs(12 * 3600))
+}
+
+/// Las `hora` en punto siguientes a `secs`, en segundos desde 1970.
+fn siguiente_en_punto(secs: i64, hora: i32) -> Option<u64> {
+    let mut tm = desglose_local(secs)?;
+    if tm.tm_hour >= hora {
+        tm.tm_mday += 1; // `mktime` normaliza fin de mes y de año
     }
-    std::time::SystemTime::now() + std::time::Duration::from_secs(12 * 3600)
+    tm.tm_hour = hora;
+    tm.tm_min = 0;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1; // que `mktime` decida si hay horario de verano
+    desde_local(&mut tm)
 }
 
 /// Marca de arranque, ya por el camino normal: con la redirección puesta esto
@@ -595,8 +597,22 @@ mod tests {
             falta <= std::time::Duration::from_secs(25 * 3600),
             "{falta:?}"
         );
-        #[cfg(unix)]
         assert_eq!(super::hora_minutos(ocho), "08:00");
+    }
+
+    /// Un año entero, para pasar por los fines de mes y los cambios de hora de
+    /// la zona que tenga el equipo.
+    #[test]
+    fn las_ocho_siguientes_lo_son_todo_el_ano() {
+        let inicio = 1_798_761_600; // 1 de enero de 2027, 00:00 UTC
+        for media in 0..366 * 48 {
+            let secs = inicio + media * 1800;
+            let ocho = super::siguiente_en_punto(secs, 8).expect("hora local") as i64;
+            let falta = ocho - secs;
+            assert!(falta > 0 && falta <= 25 * 3600, "{secs}: {falta}");
+            let tm = super::desglose_local(ocho).unwrap();
+            assert_eq!((tm.tm_hour, tm.tm_min, tm.tm_sec), (8, 0, 0), "{secs}");
+        }
     }
 
     #[test]
