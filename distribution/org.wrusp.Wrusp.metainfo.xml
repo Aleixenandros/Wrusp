@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.2" date="2026-12-25">
+      <description>
+        <p>Los desplegables de Ajustes vuelven a leerse con el tema oscuro. Actualiza tokio, zbus y libc.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-25">
       <description>
         <p>Corrige los saltos al subir por una conversación con la rueda del ratón: la vista se iba muy atrás en el tiempo al cargar mensajes anteriores.</p>

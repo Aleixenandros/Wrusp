@@ -4,6 +4,10 @@
    a 4,5:1 sobre su fondo en los dos temas: el verde de marca (#1fa855) no
    llega con texto blanco encima, así que en claro se usa uno más oscuro. */
 :root {
+  /* Los controles que dibuja el motor (desplegables, casillas) siguen esto y
+     no las variables: sin declararlo salían claros también en oscuro, con el
+     texto claro encima. */
+  color-scheme: light;
   --bg: #f4f6f5;
   --surface: #ffffff;
   --border: #d5dcd8;
@@ -21,6 +25,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #10151a;
   --surface: #1a2129;
   --border: #303a44;

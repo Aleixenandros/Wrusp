@@ -534,6 +534,10 @@ escenario(async (pruebas) => {
   await espera(150);
   pruebas.push(['«Reintentar» lo aplica cuando ya se puede', pedidos('set_theme').length === 2
     && document.documentElement.dataset.theme === 'dark' && boton('dark').getAttribute('aria-pressed') === 'true' && !visible(caja)]);
+  // Los desplegables los dibuja el motor: sin `color-scheme` salían claros
+  // con el texto claro encima.
+  pruebas.push(['los desplegables siguen el tema oscuro', [...document.querySelectorAll('select')]
+    .every((s) => getComputedStyle(s).colorScheme === 'dark')]);
 });
 "##;
 

@@ -4,6 +4,17 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.7.2] — 2026-12-25
+
+### Corregido
+
+- **Los desplegables de Ajustes se leen con el tema oscuro.** El de «Conectar un asistente» y el filtro del registro mostraban texto claro sobre fondo blanco. Las casillas y los botones de opción sin marcar también siguen ahora el tema.
+
+### Actualización
+
+- **Dependencias:** tokio 1.55.0, zbus 6.8.0 y libc 0.2.192.
+- **Publicación:** tauri-action 1.0.1 e install-action 2.91.6.
+
 ## [0.7.1] — 2026-12-25
 
 ### Corregido
