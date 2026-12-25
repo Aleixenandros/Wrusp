@@ -1,6 +1,6 @@
 # Wrusp
 
-**English**: [README.en.md](README.en.md)
+**English**: [README.en.md](README.en.md) · **Guía de uso**: [Wiki](https://github.com/Aleixenandros/Wrusp/wiki)
 
 Cliente de escritorio **no oficial** de WhatsApp, escrito en **Rust** con [Tauri 2](https://tauri.app). Pensado para Linux, con builds también para Windows y macOS.
 
@@ -147,6 +147,8 @@ cargo build --release
 ```
 
 ## Uso
+
+La [Wiki](https://github.com/Aleixenandros/Wrusp/wiki) explica cada apartado con más detalle, incluida la [solución de problemas](https://github.com/Aleixenandros/Wrusp/wiki/Soluci%C3%B3n-de-problemas).
 
 1. Abre Wrusp y añade una cuenta con un nombre (p. ej. «Personal»).
 2. Se carga WhatsApp Web: escanea el QR desde el móvil

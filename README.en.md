@@ -1,6 +1,6 @@
 # Wrusp
 
-**Español**: [README.md](README.md)
+**Español**: [README.md](README.md) · **User guide** (in Spanish): [Wiki](https://github.com/Aleixenandros/Wrusp/wiki)
 
 **Unofficial** WhatsApp desktop client, written in **Rust** with [Tauri 2](https://tauri.app). Built for Linux, with Windows and macOS builds too.
 
