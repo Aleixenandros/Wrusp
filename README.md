@@ -33,6 +33,18 @@ Wrusp envuelve WhatsApp Web en un webview nativo y añade lo que la web no ofrec
 > Usa WhatsApp Web internamente: las mismas condiciones de servicio que
 > aplicarían en tu navegador aplican aquí.
 
+## Capturas
+
+Cuentas y conversaciones ficticias: el panel de chats es una página de ejemplo, y en uso real ahí se ve WhatsApp Web.
+
+![Ventana de Wrusp con tres cuentas en la barra lateral, en tema claro](docs/capturas/ventana-claro.png)
+
+| Tema oscuro | Cuentas |
+| --- | --- |
+| ![La misma ventana en tema oscuro](docs/capturas/ventana-oscuro.png) | ![Ajustes de cuentas, con el estado y los mensajes sin leer de cada una](docs/capturas/ajustes-cuentas.png) |
+| **Tema e icono** | **Avisos** |
+| ![Ajustes de apariencia, con el tema y el catálogo de iconos](docs/capturas/ajustes-apariencia.png) | ![Ajustes de avisos, con el nivel de detalle y los horarios de silencio](docs/capturas/ajustes-avisos.png) |
+
 ## Instalación
 
 Descarga el paquete de tu distribución desde [Releases](https://github.com/Aleixenandros/Wrusp/releases):

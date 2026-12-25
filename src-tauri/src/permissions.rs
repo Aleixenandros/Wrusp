@@ -227,6 +227,11 @@ pub fn configure(app: &tauri::AppHandle, webview: &tauri::webview::Webview, acco
             settings.set_enable_encrypted_media(true);
             // Rendimiento gráfico y memoria
             settings.set_enable_smooth_scrolling(true);
+            // Con la rueda suave, el anclaje del motor saltaba bloques enteros
+            // al cargar mensajes antiguos (ver `anclaje`).
+            if !crate::anclaje::apagar(&settings) {
+                eprintln!("wrusp: este WebKitGTK no tiene anclaje de desplazamiento que apagar");
+            }
             settings.set_enable_page_cache(true);
             // Portapapeles: WebKitGTK lo trae cerrado a JavaScript, así que
             // WhatsApp no podía leer lo que se pega ni escribir al copiar.

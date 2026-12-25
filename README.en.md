@@ -32,6 +32,18 @@ Wrusp wraps WhatsApp Web in a native webview and adds what the web version doesn
 > Meta. It uses WhatsApp Web internally: the same terms of service that would
 > apply in your browser apply here.
 
+## Screenshots
+
+Accounts and conversations are made up: the chat area is a sample page, and in real use it shows WhatsApp Web. The interface is in Spanish.
+
+![Wrusp window with three accounts in the sidebar, light theme](docs/capturas/ventana-claro.png)
+
+| Dark theme | Accounts |
+| --- | --- |
+| ![The same window in the dark theme](docs/capturas/ventana-oscuro.png) | ![Account settings, with the status and unread count of each one](docs/capturas/ajustes-cuentas.png) |
+| **Theme and icon** | **Notifications** |
+| ![Appearance settings, with the theme and the icon catalogue](docs/capturas/ajustes-apariencia.png) | ![Notification settings, with the level of detail and quiet hours](docs/capturas/ajustes-avisos.png) |
+
 ## Installation
 
 Download the package for your distribution from [Releases](https://github.com/Aleixenandros/Wrusp/releases):

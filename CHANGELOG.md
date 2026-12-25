@@ -4,6 +4,16 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.7.1] — 2026-12-25
+
+### Corregido
+
+- **Subir por una conversación con la rueda ya no salta muy atrás en el tiempo.** Al cargar mensajes anteriores, WhatsApp recolocaba la vista y WebKitGTK 2.54 la recolocaba otra vez con su anclaje de desplazamiento. Con la rueda suave los dos ajustes se sumaban, la vista saltaba un bloque entero de mensajes y eso pedía el siguiente. Wrusp desactiva ahora el anclaje del motor y conserva el desplazamiento suave.
+
+### Documentación
+
+- **Capturas de la aplicación en el README**, hechas con cuentas y conversaciones ficticias.
+
 ## [0.7.0] — 2026-12-23
 
 ### Añadido

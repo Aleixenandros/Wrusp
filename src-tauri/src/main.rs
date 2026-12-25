@@ -8,6 +8,8 @@
 
 mod accounts;
 mod ai;
+#[cfg(target_os = "linux")]
+mod anclaje;
 mod badge;
 mod browser;
 mod clipboard;
