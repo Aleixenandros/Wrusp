@@ -117,7 +117,7 @@ jobs:
       # seguridad o una licencia fuera de la lista no llegan a un paquete
       # aunque la versión se etiquete sin pasar por una PR.
       - name: Instalar cargo-deny
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-deny@0.22.3
 
@@ -219,7 +219,7 @@ jobs:
       # crea el release como borrador. Sin firma de código: en Windows avisará
       # SmartScreen y en macOS hay que quitar la cuarentena.
       - name: Instalar la CLI de Tauri
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: tauri-cli@2.13.0
 
