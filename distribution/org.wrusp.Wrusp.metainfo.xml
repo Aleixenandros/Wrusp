@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.3" date="2026-12-25">
+      <description>
+        <p>En Windows, No molestar, las horas de silencio y las fechas de Ajustes usan la hora del equipo en vez de la UTC.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-25">
       <description>
         <p>Los desplegables de Ajustes vuelven a leerse con el tema oscuro. Actualiza tokio, zbus y libc.</p>

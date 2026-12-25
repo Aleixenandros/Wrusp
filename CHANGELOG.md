@@ -4,6 +4,21 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.7.3] — 2026-12-25
+
+### Corregido
+
+- **En Windows, «No molestar» y las horas de silencio usan la hora del equipo.** Wrusp trabajaba allí con la hora UTC: en España las franjas programadas empezaban y acababan una hora tarde en invierno y dos en verano, «Hasta mañana (8:00)» duraba siempre doce horas y el menú, los Ajustes y el registro mostraban la hora desplazada.
+
+### Mantenimiento
+
+- **Windows y macOS compilan sin avisos.** El código que solo usa Linux ya no se compila en los otros sistemas.
+- **La revisión de dependencias vuelve a mirar todo el árbol**, no solo las directas, en busca de paquetes sin mantenimiento o con fallos de seguridad de memoria.
+
+### Documentación
+
+- **El README enlaza a la [Wiki](https://github.com/Aleixenandros/Wrusp/wiki)**, con guías de instalación, uso y solución de problemas.
+
 ## [0.7.2] — 2026-12-25
 
 ### Corregido
