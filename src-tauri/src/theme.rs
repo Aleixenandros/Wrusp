@@ -2,10 +2,11 @@
 //!
 //! - Ventana: `set_theme()` de Tauri (afecta a `prefers-color-scheme`).
 //! - Ajustes: la propia página aplica `data-theme` en JS.
-//! - WhatsApp Web: la web lee la clave `theme` de localStorage al arrancar, así
-//!   que se fija en un script de inicialización y, al cambiarlo en caliente, se
-//!   escribe por `eval` y se recarga la vista (la sesión vive en disco, no se
-//!   pierde nada).
+//! - WhatsApp Web: la web lee su tema de localStorage al arrancar, así que se
+//!   fija en un script de inicialización. Al cambiarlo con la cuenta abierta se
+//!   le pide a WhatsApp que lo cambie él, como desde sus propios ajustes. **Las
+//!   vistas no se recargan**: hacerlo con la copia del historial a medias dejó
+//!   chats sin mensajes (ADR-073).
 
 use crate::config::{ConfigState, ThemeMode};
 use crate::runtime::AppHandle;
@@ -138,17 +139,14 @@ fn mode_name(mode: ThemeMode) -> &'static str {
 /// Fija la preferencia de tema de WhatsApp Web **con el tema vigente**.
 ///
 /// El script de arranque de una vista se registra una sola vez, al crearla,
-/// así que lo que lleve escrito es para siempre. Hasta la 0.4.26 llevaba el
-/// tema de ese momento: al cambiarlo en ajustes se escribía el nuevo en
-/// `localStorage` y se recargaba la vista, y la recarga volvía a ejecutar el
-/// script con el tema viejo, que lo pisaba. Las cuentas ya abiertas se
-/// quedaban en el tema con el que arrancaron hasta reiniciar Wrusp (A09).
+/// así que lo que lleve escrito es para siempre. El tema que manda es el que
+/// Wrusp deja en `sessionStorage`, que sobrevive a las recargas de la vista (F5
+/// incluido) y muere con ella; el que va escrito en el script solo vale para la
+/// primera carga (A09). `__TEMA__` se sustituye por el tema con el que se crea
+/// la vista y `__CAMBIO__`, al cambiarlo con la cuenta abierta, por el nuevo.
 ///
-/// Ahora el tema que manda es el que Wrusp deja en `sessionStorage`, que
-/// sobrevive a las recargas de la vista (F5 incluido) y muere con ella; el
-/// que va escrito en el script solo vale para la primera carga. `__TEMA__` se
-/// sustituye por el tema con el que se crea la vista y `__CAMBIO__`, al
-/// cambiarlo en caliente, por el nuevo.
+/// Son las dos claves que usa WhatsApp. Sin la segunda, un «automático» puesto
+/// con la cuenta cerrada no quitaba el tema fijo que hubiera guardado.
 const THEME_JS: &str = r#"(function () {
   try {
     var cambio = __CAMBIO__;
@@ -160,9 +158,49 @@ const THEME_JS: &str = r#"(function () {
     if (tema !== 'dark' && tema !== 'light' && tema !== 'system') tema = __TEMA__;
     if (tema === 'system') localStorage.removeItem('theme');
     else localStorage.setItem('theme', JSON.stringify(tema));
-    if (cambio) location.reload();
+    localStorage.setItem('system-theme-mode', JSON.stringify(tema === 'system'));
   } catch (e) { /* sin almacenamiento aún */ }
 })();"#;
+
+/// Le pide a WhatsApp que cambie de tema sin recargar.
+///
+/// `applyTheme` es el aviso con el que WhatsApp aplica un tema que le llega de
+/// fuera de su pantalla de ajustes; sus valores son los de `WAWebThemeType`. Lo
+/// atiende la pantalla de chats, con un segundo de espera, así que varios
+/// cambios seguidos se quedan en uno. Donde no está, como en la del código QR,
+/// se llama a las funciones que usaría ella.
+///
+/// Devuelve `caliente` si WhatsApp tiene las piezas. Si no, el tema ya está
+/// guardado y se verá en la próxima carga.
+const HOT_THEME_JS: &str = r#"(function (tema) {
+  try {
+    var pieza = function (nombre) {
+      var m = window.require(nombre);
+      return m && m.default ? m.default : m;
+    };
+    var contexto = pieza('WAWebThemeContext');
+    var ajustes = pieza('WAWebUserPrefsGeneral');
+    var sistema = pieza('WAWebSystemTheme');
+    var turno = window.__wruspTema = (window.__wruspTema || 0) + 1;
+    var efectivo = function () { return tema === 'system' ? sistema.getCurrentTheme() : tema; };
+    var puesto = function () {
+      return ajustes.getSystemThemeMode() === (tema === 'system')
+        && contexto.getTheme() === efectivo()
+        && document.body.classList.contains('dark') === (efectivo() === 'dark');
+    };
+    var aMano = function () {
+      if (window.__wruspTema !== turno || puesto()) return;
+      ajustes.setSystemThemeMode(tema === 'system');
+      contexto.setTheme(efectivo());
+    };
+    try {
+      pieza('WAWebSettingsSyncEventEmitter')
+        .trigger('applyTheme', { system: 0, light: 1, dark: 2 }[tema]);
+      setTimeout(aMano, 2000);
+    } catch (e) { aMano(); }
+    return 'caliente';
+  } catch (e) { return String(e); }
+})(__TEMA__)"#;
 
 /// Script que se ejecuta antes de que cargue WhatsApp Web.
 pub fn whatsapp_init_script(mode: ThemeMode) -> String {
@@ -171,15 +209,16 @@ pub fn whatsapp_init_script(mode: ThemeMode) -> String {
         .replace("__TEMA__", &format!("'{}'", mode_name(mode)))
 }
 
-/// Script que cambia el tema de una vista ya abierta y la recarga.
+/// Script que cambia el tema de una vista ya abierta, sin recargarla.
 fn whatsapp_change_script(mode: ThemeMode) -> String {
     let tema = format!("'{}'", mode_name(mode));
-    THEME_JS
+    [THEME_JS, HOT_THEME_JS]
+        .join("\n")
         .replace("__CAMBIO__", &tema)
         .replace("__TEMA__", &tema)
 }
 
-/// El tema que tienen puesto las vistas, para no recargarlas por nada.
+/// El tema que tienen puesto las vistas, para no cambiarlo por nada.
 static APPLIED: std::sync::Mutex<Option<ThemeMode>> = std::sync::Mutex::new(None);
 
 #[tauri::command]
@@ -210,9 +249,8 @@ pub fn apply_window_theme(app: &AppHandle) {
     }
 }
 
-/// Aplica el tema actual a la ventana y a las vistas de WhatsApp abiertas
-/// (recargándolas: WhatsApp lee la preferencia al arrancar). Si el tema no ha
-/// cambiado desde la última vez, no recarga nada.
+/// Aplica el tema actual a la ventana y a las vistas de WhatsApp abiertas, sin
+/// recargarlas. Si el tema no ha cambiado desde la última vez, no las toca.
 pub fn apply_theme(app: &AppHandle) {
     let mode = app.state::<ConfigState>().0.lock().unwrap().theme;
 
@@ -225,7 +263,14 @@ pub fn apply_theme(app: &AppHandle) {
         let script = whatsapp_change_script(mode);
         for view in window.webviews() {
             if view.label() != shell::SETTINGS_VIEW {
-                let _ = view.eval(&script);
+                let _ = view.eval_with_callback(&script, |respuesta| {
+                    if !respuesta.contains("caliente") {
+                        let motivo: String = respuesta.chars().take(120).collect();
+                        eprintln!(
+                            "wrusp: WhatsApp no ha cambiado de tema en caliente ({motivo}); se verá en la próxima carga"
+                        );
+                    }
+                });
             }
         }
     }
