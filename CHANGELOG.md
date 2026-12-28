@@ -8,7 +8,7 @@ Los enlaces de descarga de cada versión están en [Releases](https://github.com
 
 ### Corregido
 
-- **Cambiar el tema ya no recarga WhatsApp.** Cada cambio entre claro, oscuro y automático recargaba todas las cuentas abiertas. Si coincidía con la copia de mensajes que sigue a vincular un dispositivo, podían faltar chats y mensajes recientes. Ahora el tema se cambia al momento, como desde los ajustes de WhatsApp. Si ya te faltan chats, cierra la sesión de esa cuenta en Wrusp y vuelve a vincularla.
+- **Cambiar el tema ya no recarga WhatsApp.** Cada cambio entre claro, oscuro y automático recargaba todas las cuentas abiertas y cortaba lo que estuvieran haciendo. Ahora el tema se cambia al momento, como desde los ajustes de WhatsApp.
 - **Una cuenta ya no se queda en blanco si WhatsApp no termina de cargar.** Cuando la página llegaba cortada, se cancelaba a medias o no acababa nunca, Wrusp enseñaba la ventana vacía y daba la cuenta por abierta. Ahora la recarga una vez y, si sigue igual, lo dice en la propia ventana con un botón «Reintentar». El motivo queda en el registro. De momento, solo en Linux.
 
 ### Seguridad

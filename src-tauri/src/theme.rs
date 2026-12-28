@@ -5,8 +5,8 @@
 //! - WhatsApp Web: la web lee su tema de localStorage al arrancar, así que se
 //!   fija en un script de inicialización. Al cambiarlo con la cuenta abierta se
 //!   le pide a WhatsApp que lo cambie él, como desde sus propios ajustes. **Las
-//!   vistas no se recargan**: hacerlo con la copia del historial a medias dejó
-//!   chats sin mensajes (ADR-073).
+//!   vistas no se recargan**: corta lo que la cuenta esté haciendo, como la
+//!   copia del historial o un envío (ADR-073).
 
 use crate::config::{ConfigState, ThemeMode};
 use crate::runtime::AppHandle;
