@@ -73,7 +73,7 @@ pub fn view_state(app: &AppHandle, account_id: &str) -> (ViewState, String) {
 }
 
 /// Anota el estado de una vista y, si cambia, avisa a la página de ajustes.
-fn set_view_state(app: &AppHandle, account_id: &str, state: ViewState, error: &str) {
+pub(crate) fn set_view_state(app: &AppHandle, account_id: &str, state: ViewState, error: &str) {
     let Some(views) = app.try_state::<Views>() else {
         return;
     };
@@ -93,7 +93,7 @@ fn set_view_state(app: &AppHandle, account_id: &str, state: ViewState, error: &s
 
 /// La página terminó de cargar. Si la carga había fallado, el motor enseña su
 /// página de error y también «termina»: eso no es estar abierta.
-fn view_loaded(app: &AppHandle, account_id: &str) {
+pub(crate) fn view_loaded(app: &AppHandle, account_id: &str) {
     if view_state(app, account_id).0 == ViewState::Error {
         return;
     }
@@ -1411,7 +1411,7 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
         });
 
     // En Windows y macOS el estado de la vista sale del evento de carga de
-    // Tauri. En Linux se escucha al motor directamente (`watch_loading`), que
+    // Tauri. En Linux se escucha al motor directamente (`carga::watch`), que
     // además dice cuándo una carga ha fallado.
     #[cfg(not(target_os = "linux"))]
     let builder = builder.on_page_load(|webview, payload| {
@@ -1451,7 +1451,7 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
         .map_err(|e| format!("No se pudo crear la vista: {e}"))?;
     let _ = view.set_zoom(account_zoom(app, &account.id));
     #[cfg(target_os = "linux")]
-    watch_loading(app, &view, &account.id);
+    crate::carga::watch(app, &view, &account.id);
     crate::downloads::vigilar(&view);
     // Sin esto WebKitGTK no expone las APIs de medios —WhatsApp diría que el
     // navegador no admite notas de voz ni cámara— ni nos entrega las
@@ -1499,42 +1499,6 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
     }
 
     Ok(())
-}
-
-/// Sigue la carga de la vista de una cuenta con las señales del motor.
-///
-/// `load-failed` es la única forma de saber que WhatsApp no ha cargado: el
-/// motor enseña entonces su página de error y da la carga por «terminada».
-/// Que una navegación se convierta en descarga, o que se cancele, también
-/// pasa por esa señal y no es un fallo de la página: solo cuentan los errores
-/// de red.
-#[cfg(target_os = "linux")]
-fn watch_loading(
-    app: &AppHandle,
-    view: &tauri::Webview<crate::runtime::Runtime>,
-    account_id: &str,
-) {
-    let (app, id) = (app.clone(), account_id.to_string());
-    let _ = view.with_webview(move |plataforma| {
-        use webkit2gtk::{LoadEvent, NetworkError, WebViewExt};
-        let nativa = plataforma.inner();
-        let (handle, cuenta) = (app.clone(), id.clone());
-        nativa.connect_load_changed(move |_, evento| match evento {
-            LoadEvent::Started => set_view_state(&handle, &cuenta, ViewState::Loading, ""),
-            LoadEvent::Finished => view_loaded(&handle, &cuenta),
-            _ => {}
-        });
-        nativa.connect_load_failed(move |_, _, _, error| {
-            if error
-                .kind::<NetworkError>()
-                .is_some_and(|tipo| tipo != NetworkError::Cancelled)
-            {
-                eprintln!("wrusp: una cuenta no ha cargado: {}", error.message());
-                set_view_state(&app, &id, ViewState::Error, error.message());
-            }
-            false // la página de error del motor se enseña igual
-        });
-    });
 }
 
 /// Destino de una descarga: diálogo nativo de «guardar como», partiendo de la

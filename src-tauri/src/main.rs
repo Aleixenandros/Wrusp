@@ -12,6 +12,8 @@ mod ai;
 mod anclaje;
 mod badge;
 mod browser;
+#[cfg(target_os = "linux")]
+mod carga;
 mod clipboard;
 mod config;
 mod diagnostico;

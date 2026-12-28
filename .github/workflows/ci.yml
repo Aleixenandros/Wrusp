@@ -258,6 +258,26 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$estado"
 
+      # Páginas cortadas, canceladas o que no terminan: Wrusp las daba por
+      # buenas y dejaba la ventana en blanco (ADR-072).
+      - name: Cargas rotas de WhatsApp (pantalla virtual)
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set +e
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./scripts/prueba-carga.sh > carga.txt 2>&1
+          estado=$?
+          cat carga.txt
+          {
+            echo "### Cargas rotas"
+            echo ""
+            echo '```'
+            cat carga.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$estado"
+
   # ── Regresión de plataforma: solo cargo check ─────────────────────
   # Más ligero que el job Linux; detecta roturas específicas de SO antes
   # de publicar con build.yml. Windows y macOS no requieren dependencias

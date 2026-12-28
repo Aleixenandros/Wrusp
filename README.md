@@ -284,7 +284,8 @@ Si tocas `ui/` pasa `banco_ajustes`, y si tocas la barra lateral, `banco_barra`.
 Si tocas la ventana o actualizas Tauri, `scripts/prueba-ventana.sh`, que arranca
 la aplicación de verdad y comprueba que WhatsApp cabe en su hueco. El CI ejecuta
 en cada cambio, con pantalla virtual, esa prueba y los bancos que no necesitan
-vídeo.
+vídeo. Si tocas cómo se crean o cargan las vistas (`carga.rs`), pasa también
+`scripts/prueba-carga.sh`, que simula páginas cortadas, canceladas y sin red.
 
 ## Licencia
 
