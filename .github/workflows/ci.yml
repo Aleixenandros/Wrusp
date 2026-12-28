@@ -189,7 +189,8 @@ jobs:
         run: |
           cargo build --locked --bin wrusp \
             --example banco_ajustes --example banco_barra --example banco_tema \
-            --example banco_soltar --example banco_promo --example banco_disfraz
+            --example banco_soltar --example banco_promo --example banco_disfraz \
+            --example banco_historial
 
       # Bus de sesión propio y sin aceleración: el runner no tiene GPU, y un
       # WebKit que intenta componer por GL sin ella aborta el proceso.
@@ -212,7 +213,7 @@ jobs:
             echo "|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           fallos=0
-          for banco in banco_ajustes banco_barra banco_tema banco_soltar banco_promo banco_disfraz; do
+          for banco in banco_ajustes banco_barra banco_tema banco_soltar banco_promo banco_disfraz banco_historial; do
             echo "::group::$banco"
             inicio=$(date +%s)
             if XDG_RUNTIME_DIR="$BANCO_RUNTIME" dbus-run-session -- \

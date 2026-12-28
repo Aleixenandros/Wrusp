@@ -19,6 +19,7 @@ mod config;
 mod diagnostico;
 mod downloads;
 mod filedrop;
+mod historial;
 mod icon;
 mod logs;
 #[cfg(target_os = "linux")]

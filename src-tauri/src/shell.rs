@@ -1328,6 +1328,7 @@ fn create_account_view(app: &AppHandle, account: &Account) -> Result<(), String>
         .initialization_script(aislado(rail::runtime_script(&account.id)))
         .initialization_script(aislado(crate::filedrop::SCRIPT.to_owned()))
         .initialization_script(aislado(crate::clipboard::SCRIPT.to_owned()))
+        .initialization_script(aislado(crate::historial::SCRIPT.to_owned()))
         // Cada descarga pregunta dónde guardarse; la carpeta configurada en
         // ajustes es el punto de partida del diálogo. El motor no escribe en
         // el destino, sino en un temporal propio de la operación, que solo

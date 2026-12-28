@@ -8,6 +8,7 @@ Los enlaces de descarga de cada versión están en [Releases](https://github.com
 
 ### Corregido
 
+- **Al vincular una cuenta ya no se pierden los mensajes más recientes.** El móvil manda el historial en bloques. Si un solo mensaje de un bloque tenía un guion bajo en su identificador, WhatsApp Web descartaba el bloque entero y lo daba por copiado, sin avisar: faltaban chats y mensajes de los últimos días, y volver a vincular no servía de nada. Wrusp corrige esos identificadores antes de que WhatsApp guarde el bloque y anota en el registro cuántos ha encontrado. Si ya te faltan mensajes, vuelve a vincular la cuenta con esta versión.
 - **Cambiar el tema ya no recarga WhatsApp.** Cada cambio entre claro, oscuro y automático recargaba todas las cuentas abiertas y cortaba lo que estuvieran haciendo. Ahora el tema se cambia al momento, como desde los ajustes de WhatsApp.
 - **Una cuenta ya no se queda en blanco si WhatsApp no termina de cargar.** Cuando la página llegaba cortada, se cancelaba a medias o no acababa nunca, Wrusp enseñaba la ventana vacía y daba la cuenta por abierta. Ahora la recarga una vez y, si sigue igual, lo dice en la propia ventana con un botón «Reintentar». El motivo queda en el registro. De momento, solo en Linux.
 

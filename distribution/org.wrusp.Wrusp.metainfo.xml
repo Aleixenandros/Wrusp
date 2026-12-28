@@ -25,7 +25,7 @@
   <releases>
     <release version="0.7.4" date="2026-12-28">
       <description>
-        <p>Cambiar el tema ya no recarga WhatsApp, y una cuenta cuya página no termina de cargar se recupera sola o avisa en vez de quedarse en blanco.</p>
+        <p>Al vincular una cuenta ya no se pierden los mensajes más recientes. Cambiar el tema ya no recarga WhatsApp, y una cuenta cuya página no termina de cargar se recupera sola o avisa en vez de quedarse en blanco.</p>
       </description>
     </release>
     <release version="0.7.3" date="2026-12-25">
