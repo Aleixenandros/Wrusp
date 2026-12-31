@@ -1,6 +1,8 @@
 //! Solo se piden bytes al seleccionar un adjunto concreto. Cada bloque
 //! vuelve a comprobar cuenta, permisos y mensaje en la instancia de escritorio.
 //! El cliente no recibe rutas internas, URL de WhatsApp ni claves de medios.
+//! Con el permiso de descarga, pedir un adjunto que no está cargado hace que
+//! WhatsApp Web lo baje. El cliente repite la petición mientras tanto.
 use super::{
     ipc,
     reader::{evaluate, unavailable_view},
@@ -13,11 +15,21 @@ use crate::{
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{sleep, timeout, Duration, Instant};
 
 // 1 MiB en base64, múltiplo de tres para no rellenar bloques intermedios.
 pub(super) const CHUNK: u32 = 768 * 1024;
 pub(super) const MAX_BYTES: u32 = 64 * 1024 * 1024;
+
+/// Cuánto espera el cliente a que termine una descarga. Menos del minuto que
+/// aguardan algunos clientes MCP. Al volver a pedirlo se une a la que siga viva.
+fn download_limit() -> Duration {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WRUSP_TEST_URL").is_some() {
+        return Duration::from_secs(8);
+    }
+    Duration::from_secs(50)
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Attachment {
@@ -29,6 +41,7 @@ pub(super) struct Attachment {
     duration: Option<u64>,
     voice_note: bool,
     available: bool,
+    downloadable: bool,
     preview_available: bool,
 }
 
@@ -83,20 +96,31 @@ pub(super) async fn read_part(
         p.preview
     );
     let poll = format!("location.origin === {origin} && window === top && window[{key}]?.()");
-    timeout(Duration::from_secs(6), async {
+    let mut downloading = false;
+    let result = timeout(Duration::from_secs(6), async {
         let mut raw = evaluate(view, start).await?;
-        while raw.len() < 64
-            && serde_json::from_str::<Value>(&raw)
-                .ok()
-                .is_some_and(|v| v["pending"] == true)
+        while let Some(state) = Some(&raw)
+            .filter(|raw| raw.len() < 64)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .filter(|v| v["pending"] == true)
         {
-            sleep(Duration::from_millis(8)).await;
+            downloading = state["downloading"] == true;
+            // Una descarga va por la red. No preguntar al hilo de la interfaz
+            // con la misma prisa que por un blob que ya está en memoria.
+            sleep(Duration::from_millis(if downloading { 100 } else { 8 })).await;
             raw = evaluate(view, poll.clone()).await?;
         }
         Ok(raw)
     })
-    .await
-    .map_err(|_| Error::new("timeout", "El adjunto tardó demasiado en responder."))?
+    .await;
+    match result {
+        Ok(raw) => raw,
+        Err(_) if downloading => Ok(r#"{"downloading":true}"#.into()),
+        Err(_) => Err(Error::new(
+            "timeout",
+            "El adjunto tardó demasiado en responder.",
+        )),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +136,9 @@ struct Part {
 }
 
 pub(super) fn decode_part(parsed: Value, p: &Params, account: &Account) -> Reply {
+    if parsed["downloading"] == true && account.ai_download && !p.preview {
+        return Ok(json!({"downloading":true}));
+    }
     let part: Part = serde_json::from_value(parsed).map_err(|_| unavailable_view())?;
     if !account.ai_media.contains(&part.kind) {
         return Err(denied());
@@ -156,8 +183,19 @@ pub(super) struct Media {
 pub(super) async fn retrieve(channel: Channel, mut request: Request) -> Result<Media, Error> {
     let mut data = String::new();
     let mut metadata = Value::Null;
+    let started = Instant::now();
     loop {
         let mut part = ipc::ask(channel, &request).await?;
+        if part["downloading"] == true {
+            if started.elapsed() > download_limit() {
+                return Err(Error::new(
+                    "download_pending",
+                    "El archivo sigue descargándose. Vuelve a pedirlo dentro de un momento.",
+                ));
+            }
+            sleep(Duration::from_millis(200)).await;
+            continue;
+        }
         let piece = part["data"].take();
         let size = part["size"]
             .as_u64()
@@ -186,5 +224,24 @@ pub(super) async fn retrieve(channel: Channel, mut request: Request) -> Result<M
         if request.params.byte_offset >= size {
             return Ok(Media { metadata, data });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_in_progress_needs_its_own_permission() {
+        let mut account = Account::new("a", "Work");
+        account.ai_media.insert(MediaKind::Image);
+        let mut p = Params::default();
+        let page = || json!({"downloading":true,"data":"x"});
+        assert!(decode_part(page(), &p, &account).is_err());
+        account.ai_download = true;
+        let reply = decode_part(page(), &p, &account).unwrap();
+        assert_eq!(reply, json!({"downloading":true}));
+        p.preview = true;
+        assert!(decode_part(page(), &p, &account).is_err());
     }
 }

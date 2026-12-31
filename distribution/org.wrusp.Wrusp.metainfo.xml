@@ -23,6 +23,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.0" date="2026-12-31">
+      <description>
+        <p>Los asistentes y la terminal pueden pedir fotos y archivos que WhatsApp aún no ha descargado. Es un permiso nuevo por cuenta, desactivado de serie y limitado a los tipos de archivo que elijas.</p>
+      </description>
+    </release>
     <release version="0.7.4" date="2026-12-28">
       <description>
         <p>Al vincular una cuenta ya no se pierden los mensajes más recientes. Cambiar el tema ya no recarga WhatsApp, y una cuenta cuya página no termina de cargar se recupera sola o avisa en vez de quedarse en blanco.</p>

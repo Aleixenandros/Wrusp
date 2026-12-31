@@ -4,6 +4,18 @@ Todas las novedades destacables de Wrusp.
 
 Los enlaces de descarga de cada versión están en [Releases](https://github.com/Aleixenandros/Wrusp/releases).
 
+## [0.8.0] — 2026-12-31
+
+### Añadido
+
+- **Los asistentes y la terminal pueden pedir fotos y archivos que WhatsApp aún no ha descargado.** Hasta ahora había que abrirlos antes a mano en Wrusp. Con el permiso nuevo «Descargar adjuntos no cargados», debajo de cada cuenta en Ajustes, WhatsApp Web los descarga cuando un programa los pide con `wrusp media` o `read_media`, sin abrir el chat ni marcarlo como leído. Viene desactivado, también al actualizar, y solo vale para los tipos de archivo que tengas marcados.
+- **Los mensajes dicen qué adjuntos se pueden descargar.** Llevan `downloadable: true`, y `wrusp accounts --json` indica en `download` si la cuenta tiene el permiso. Consultar los mensajes o una miniatura no descarga nada.
+- **Avisos claros cuando un archivo tarda o ya no está.** La espera es de unos 50 segundos. Con `download_pending` la descarga sigue en marcha y basta con volver a pedirlo. Si el archivo ha caducado en los servidores, WhatsApp se lo pide al móvil, y `media_gone` avisa de que tampoco está allí.
+
+### Seguridad
+
+- **zbus 5.19.2 y 6.11.1, y zvariant 5.15.2** ([RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) y [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741)): un solo mensaje de otro programa podía cortar la conexión con el escritorio, que es por donde salen los avisos, o gastar mucha memoria.
+
 ## [0.7.4] — 2026-12-28
 
 ### Corregido

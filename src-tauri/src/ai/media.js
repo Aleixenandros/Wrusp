@@ -1,5 +1,7 @@
 // eval_with_callback no espera promesas en todos los motores. Se entrega
 // solo una porción y se destruye el resultado al recogerlo o al expirar.
+// Si hay que descargar el archivo, la espera puede vencer antes. La descarga
+// sigue en WhatsApp y la petición siguiente se une a ella o la encuentra hecha.
 (function readPart(result, key, origin, offset, length, max, preview) {
   "use strict";
   if (result.error) return result;
@@ -16,8 +18,9 @@
       return pack(atob(data).length,mime,data);
     } catch { return {error:"preview_missing"}; }
   }
-  if (!result.source) return missing;
-  const pending = {pending:true};
+  if (!result.source && !result.download) return missing;
+  if (!result.source && attachment.size > max) return {error:"media_too_large"};
+  const pending = {pending:true, downloading:!result.source};
   let value = pending;
   const timer = setTimeout(() => { delete window[key]; }, 6500);
   window[key] = () => {
@@ -28,7 +31,8 @@
     return value;
   };
   (async () => {
-    let blob = result.source;
+    let blob = result.source || await result.download();
+    if (blob.error) return blob;
     if (typeof blob === "string") {
       // Solo un blob de esta página. Nada de URL remotas ni de disco.
       if (!blob.startsWith("blob:" + origin + "/") || new URL(blob).origin !== origin) return missing;
@@ -49,6 +53,6 @@
     const mime = attachment.mime_type === "application/octet-stream" && blob.type ?
       blob.type.split(";")[0].trim().toLowerCase() : attachment.mime_type;
     return pack(blob.size,mime,data);
-  })().then(part => { value = part; }, () => { value = missing; });
+  })().then(part => { value = part; }, () => { value = result.source ? missing : {error:"download_failed"}; });
   return pending;
 })

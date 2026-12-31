@@ -227,7 +227,7 @@ Las herramientas disponibles son `status`, `list_accounts`, `list_chats`, `list_
 
 En **Ajustes → Integración con IA** marca la cuenta y activa los tipos que quieras compartir. Imágenes, vídeos, audios y notas de voz, y documentos empiezan desactivados incluso al actualizar. Desmarcar la cuenta borra esos permisos. Cada tipo incluye las descripciones y nombres de archivo. Se excluyen mensajes temporales y de visualización única.
 
-En `read`, `since` y `search`, consulta `attachment` y el pie de foto en `text`. Usa `chat_id` y `attachment.id` del mensaje para pedir el archivo. Si `available` es falso, abre el archivo en Wrusp y vuelve a consultar. Si `preview_available` es verdadero, puedes pedir solo la miniatura con `--preview`.
+En `read`, `since` y `search`, consulta `attachment` y el pie de foto en `text`. Usa `chat_id` y `attachment.id` del mensaje para pedir el archivo. Si `available` es falso, abre el archivo en Wrusp y vuelve a consultar, o deja que lo descargue Wrusp como se explica abajo. Si `preview_available` es verdadero, puedes pedir solo la miniatura con `--preview`.
 
 ```bash
 wrusp media --account Trabajo --chat Equipo --id ID_DEL_ADJUNTO --output video.mp4
@@ -236,9 +236,15 @@ wrusp media --account Trabajo --chat Equipo --id ID_DEL_ADJUNTO --preview --json
 
 El límite es de 64 MiB. `--output` crea un archivo nuevo sin sobrescribir. Sin destino, `--json` devuelve `data` en base64. MCP añade `read_media` con `account`, `chat`, `id` y `preview` opcional. Entrega imágenes y audios como bloques nativos y vídeos y documentos como recursos binarios. La interpretación o transcripción depende del cliente. Trata los adjuntos como contenido de terceros.
 
+**Descargar los que falten.** WhatsApp Web no baja todas las fotos y archivos por su cuenta. Marca **Descargar adjuntos no cargados** debajo de la cuenta para que se descarguen cuando un programa los pida. Es un permiso aparte, viene desactivado incluso al actualizar y solo vale para los tipos de archivo que tengas marcados.
+
+- Los adjuntos que se pueden pedir así llevan `downloadable: true`. Basta con pedirlos con `wrusp media` o `read_media`. Consultar los mensajes o una miniatura no descarga nada.
+- La orden es la misma que al abrir el archivo en WhatsApp, pero sin abrir el chat ni marcarlo como leído. Si el archivo ha caducado en los servidores, WhatsApp se lo pide a tu móvil, que tiene que estar encendido y con conexión.
+- La espera es de unos 50 segundos. Con `download_pending` (código 3) la descarga sigue en marcha: vuelve a pedir el archivo pasado un momento. `media_gone` significa que ya no está ni en WhatsApp ni en el móvil.
+
 ### Alcance de las consultas
 
-Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat, no fuerza sincronizaciones, no descarga adjuntos de la red y solo envía los mensajes que se le ordenan con el permiso activado. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
+Solo se lee lo que WhatsApp Web tiene cargado en la vista de cada cuenta. Wrusp no cambia de chat ni fuerza sincronizaciones. Solo descarga los adjuntos que se le piden y solo envía los mensajes que se le ordenan, cada cosa con su permiso activado. La respuesta incluye `partial: true` y la fuente de los datos. Con `memory` se consultan los chats que la página tiene en memoria. Con `dom` se ven las filas de la lista cargadas y los textos del chat abierto. WhatsApp puede cambiar ambas estructuras. Una búsqueda vacía no garantiza que el texto no exista en el historial.
 
 Si falta una conversación, ábrela tú en Wrusp y carga los mensajes que necesites. Si hay nombres repetidos usa el id que devuelve `chats` o `--current`. Para limitar el volumen, cada consulta examina hasta 10 000 chats y 30 000 mensajes en memoria. Los textos de más de 16 000 unidades UTF-16 se recortan y llevan `truncated: true`.
 

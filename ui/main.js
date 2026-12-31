@@ -529,7 +529,7 @@ function aiAccounts() {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = kind ? a.id + ":" + kind : a.id;
-    input.checked = kind === "send" ? !!a.aiSend : kind ? !!a.aiMedia?.includes(kind) : !!a.aiRead;
+    input.checked = kind === "send" ? !!a.aiSend : kind === "download" ? !!a.aiDownload : kind ? !!a.aiMedia?.includes(kind) : !!a.aiRead;
     const label = document.createElement("span");
     label.textContent = title;
     if (!kind && cuentas.some((other) => other.id !== a.id && other.name === a.name)) {
@@ -566,7 +566,11 @@ function aiAccounts() {
       options.setAttribute("aria-label", "Adjuntos de " + account.textContent);
       options.append(choice(a, "Imágenes", "image"), choice(a, "Vídeos", "video"),
         choice(a, "Audios y notas de voz", "audio"), choice(a, "Documentos", "document"));
-      group.append(send, options);
+      const download = document.createElement("div");
+      download.className = "ai-download";
+      download.append(choice(a, "Descargar adjuntos no cargados", "download"));
+      download.querySelector("input").setAttribute("aria-label", "Descargar adjuntos no cargados de " + account.textContent);
+      group.append(send, options, download);
     }
     return group;
   }));

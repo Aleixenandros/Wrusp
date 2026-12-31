@@ -841,6 +841,8 @@ escenario(async (pruebas) => {
   pruebas.push(['autorizar textos deja los cuatro tipos de archivo apagados', medios().length === 4 && medios().every(c => !c.checked)]);
   const envio = () => $id('ai-accounts').querySelector('.ai-send input');
   pruebas.push(['y el envío de mensajes también', !envio().checked && texto('ai-scope').includes('solo lectura')]);
+  const descarga = () => $id('ai-accounts').querySelector('.ai-download input');
+  pruebas.push(['y la descarga de adjuntos también', !descarga().checked]);
   medios()[1].click();
   await espera(100);
   pruebas.push(['se activan solo los vídeos de Trabajo', medios().filter(c => c.checked).length === 1 && medios()[1].checked && pedidos('set_ai_account')[1].args.kind === 'video']);
@@ -848,6 +850,10 @@ escenario(async (pruebas) => {
   await espera(100);
   pruebas.push(['el envío se activa aparte, sin tocar los adjuntos', envio().checked && medios()[1].checked
     && pedidos('set_ai_account')[2].args.kind === 'send' && texto('ai-scope').includes('envío activado en 1')]);
+  descarga().click();
+  await espera(100);
+  pruebas.push(['la descarga se activa aparte, sin tocar lo demás', descarga().checked && envio().checked
+    && medios().filter(c => c.checked).length === 1 && pedidos('set_ai_account')[3].args.kind === 'download']);
   banco.falla.set_ai_enabled = 'disco lleno';
   mcp.click();
   await espera(100);
@@ -1159,8 +1165,9 @@ fn escenarios() -> Vec<Escenario> {
          banco.responde.set_ai_account = ({id,enabled,kind}) => {
            const a = banco.cuentas.find(a => a.id === id);
            if (kind === 'send') a.aiSend = enabled;
+           else if (kind === 'download') a.aiDownload = enabled;
            else if (kind) a.aiMedia = enabled ? [kind] : [];
-           else { a.aiRead = enabled; a.aiMedia = []; a.aiSend = false; }
+           else { a.aiRead = enabled; a.aiMedia = []; a.aiSend = a.aiDownload = false; }
          };",
         INTEGRACION_IA,
     ));

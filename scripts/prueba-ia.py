@@ -5,6 +5,7 @@ Ejecutar con dbus-run-session -- scripts/prueba-ia.py. Necesita pantalla.
 No usa cuentas reales, red exterior, perfiles ni ajustes del usuario.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import http.server
 import json
@@ -98,6 +99,45 @@ if (location.pathname === "/nuevo") {
  modules.WAWebChatCollection = {ChatCollection:modules.WAWebCollections.Chat};
  delete modules.WAWebCollections;
 }
+// Adjuntos sin cargar. Como en WhatsApp Web, downloadMedia se une a la descarga
+// en curso, y si falla no lanza un error: solo cambia la fase del adjunto.
+if (location.pathname.startsWith("/descarga")) {
+ let started = 0;
+ const cache = new Map();
+ const remote = (id,ms,extra={}) => {
+  const m = {id:{_serialized:id,remote:"10@c.us"},type:"image",mimetype:"image/png",t:1797771630,
+   mediaData:{mediaStage:"NEED_POKE",filehash:"hash-" + id},body:"iVBORw0KGgo=", ...extra};
+  let current;
+  m.downloadMedia = ({downloadEvenIfExpensive,isUserInitiated,rmrReason}) => {
+   if (!downloadEvenIfExpensive || !isUserInitiated || rmrReason !== 3) throw Error("orden incorrecta");
+   return current ||= (async () => {
+    started++;
+    m.mediaData.mediaStage = "FETCHING";
+    await new Promise(r => { if (ms !== null) setTimeout(r,ms); });
+    current = null;
+    if (id === "corte") throw Error();
+    const stage = {borrada:"ERROR_MISSING",fallo:"NEED_POKE"}[id] || "RESOLVED";
+    m.mediaObject = {downloadStage:stage};
+    setTimeout(() => { m.mediaData.mediaStage = stage; },100);
+    if (stage === "RESOLVED") cache.set("hash-" + id,new Blob(["imagen " + id]));
+   })();
+  };
+  return m;
+ };
+ const list = [{id:{_serialized:"total"},type:"chat",t:1797771600,get body() { return "Descargas " + started; }},
+  remote("cerca",300), remote("lenta",7000), remote("nunca",null), remote("borrada",50), remote("fallo",50),
+  remote("corte",50), remote("grande",50,{size:65*1024*1024}), remote("clip",50,{type:"video",mimetype:"video/mp4"}),
+  remote("unica",50,{isViewOnce:true,caption:"EXCLUIDO"})];
+ const antigua = remote("antigua",50);
+ delete antigua.downloadMedia;
+ list.push(antigua);
+ models.push(model("10@c.us","Fotos",{msgs:{getModelsArray:()=>list}}));
+ const suspended = remote("cerca",50);
+ suspended.id.remote = "11@g.us";
+ models.push(model("11@g.us","Suspendido",{isSuspendedOrTerminated:()=>true,msgs:{getModelsArray:()=>[suspended]}}));
+ modules.WAWebMediaInMemoryBlobCache = {InMemoryMediaBlobCache:cache};
+ modules.WAWebWamEnumWebcRmrReasonCode = {WEBC_RMR_REASON_CODE:{MEDIA_VIEWER:3}};
+}
 if (location.pathname === "/viejo") delete modules.WAWebSendTextMsgChatAction;
 if (location.pathname !== "/dom") window.require = name => {
  if (!modules[name]) throw Error();
@@ -119,9 +159,9 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def run(env, *args, code=0, stdin=""):
+def run(env, *args, code=0, stdin="", wait=15):
     result = subprocess.run([BIN, *args], env=env, input=stdin, text=True,
-                            capture_output=True, timeout=15)
+                            capture_output=True, timeout=wait)
     assert result.returncode == code, (args, result)
     assert "EXCLUIDO" not in result.stdout, args
     if "--json" in args:
@@ -131,7 +171,7 @@ def run(env, *args, code=0, stdin=""):
 
 
 @contextlib.contextmanager
-def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, media=(), send=False, page=None):
+def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, media=(), send=False, download=False, page=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = os.environ.copy()
@@ -149,6 +189,8 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, 
             cfg["accounts"][0]["ai_read"] = grant
             if send:
                 cfg["accounts"][0]["ai_send"] = True
+            if download:
+                cfg["accounts"][0]["ai_download"] = True
             if media:
                 cfg["accounts"][0]["ai_media"] = list(media)
         (root / "data/wrusp").mkdir()
@@ -178,7 +220,7 @@ def app(server, models=False, cli=False, mcp=False, grant=True, defaults=False, 
             assert text not in logs, "Contenido del chat en el registro"
 
 
-def test_mcp(env, media=False, send=False):
+def test_mcp(env, media=False, send=False, download=False):
     with subprocess.Popen([BIN, "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True) as proc:
         def rpc(num, method, **params):
@@ -206,6 +248,12 @@ def test_mcp(env, media=False, send=False):
                 hints = t["annotations"]
                 writes = t["name"] == "send_message"
                 assert hints["readOnlyHint"] != writes and hints["destructiveHint"] == writes, t
+            if download:
+                reply = rpc(20,"tools/call",name="read_media",arguments={"chat":"Fotos","id":"cerca"})["result"]
+                assert base64.b64decode(reply["content"][1]["data"]) == b"imagen cerca", reply
+                reply = rpc(21,"tools/call",name="read_media",arguments={"chat":"Fotos","id":"borrada"})["result"]
+                assert reply["structuredContent"]["error"]["code"] == "media_gone", reply
+                return
             message = {"account":"Trabajo","chat":"9@c.us","text":"Voy","reply_to":"false_9@c.us_P1"}
             reply = rpc(8,"tools/call",name="send_message",arguments=message)["result"]
             if send:
@@ -307,6 +355,47 @@ def main():
                 assert len(run(env,"search",word,"--json")["messages"]) == 1
             test_mcp(env,media=True)
             print("Bien · cuatro tipos por MCP, descripciones y exclusión de visualización única")
+        get = ["media","--chat","Fotos","--json","--id"]
+        started = lambda env: run(env,"search","Descargas","--chat","Fotos","--json")["messages"][0]["text"]
+        photos = lambda env: {m["id"]: m["attachment"] for m in
+                              run(env,"read","--chat","Fotos","--json")["messages"] if "attachment" in m}
+        with app(server,cli=True,media=["image"],page="descarga") as env:
+            assert not run(env,"accounts","--json")["accounts"][0]["download"]
+            assert not any(a["available"] or a["downloadable"] for a in photos(env).values())
+            assert run(env,*get,"cerca",code=1)["error"]["code"] == "media_missing"
+            assert started(env) == "Descargas 0", "Descargó sin permiso"
+        with app(server,cli=True,download=True,page="descarga") as env:
+            assert photos(env) == {}
+            run(env,*get,"cerca",code=4)
+            assert started(env) == "Descargas 0", "Descargó un tipo sin permiso"
+            print("Bien · sin permiso no se descarga nada")
+        with app(server,cli=True,mcp=True,media=["image"],download=True,page="descarga") as env:
+            assert run(env,"accounts","--json")["accounts"][0]["download"]
+            assert [k for k,a in photos(env).items() if not a["downloadable"]] == ["antigua"], photos(env)
+            assert "se descarga al pedirlo" in run(env,"read","--chat","Fotos")
+            assert run(env,*get,"cerca","--preview")["preview"]
+            for key, code, error in (("clip",4,"access_denied"),("grande",1,"media_too_large"),
+                                     ("unica",1,"not_loaded"),("antigua",1,"media_missing")):
+                assert run(env,*get,key,code=code)["error"]["code"] == error, key
+            assert run(env,"media","--chat","Suspendido","--id","cerca","--json",code=1)["error"]["code"] == "media_missing"
+            assert started(env) == "Descargas 0", "Descargó sin que hiciera falta"
+            with ThreadPoolExecutor() as pool:
+                slow = [pool.submit(run,env,*get,"lenta",wait=30) for _ in range(2)]
+                never = pool.submit(run,env,*get,"nunca",code=3,wait=30)
+                for key, error in (("borrada","media_gone"),("fallo","download_failed"),("corte","download_failed")):
+                    assert run(env,*get,key,code=1)["error"]["code"] == error, key
+                path = Path(env["XDG_DATA_HOME"]) / "foto"
+                run(env,*get,"cerca","--output",path)
+                assert path.read_bytes() == b"imagen cerca"
+                assert all(base64.b64decode(s.result()["data"]) == b"imagen lenta" for s in slow)
+                assert never.result()["error"]["code"] == "download_pending"
+            state = photos(env)
+            assert state["cerca"]["available"] and not state["cerca"]["downloadable"], state
+            assert not state["borrada"]["downloadable"] and state["fallo"]["downloadable"], state
+            run(env,*get,"cerca")
+            assert started(env) == "Descargas 6", started(env)
+            test_mcp(env,download=True)
+            print("Bien · descarga de adjuntos no cargados, lentos, caducados y fallidos, sin repetirlas")
         with app(server,cli=True,mcp=True,send=True,page="nuevo") as env:
             assert not run(env,"status","--json")["read_only"]
             assert run(env,"accounts","--json")["accounts"][0]["send"]

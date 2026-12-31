@@ -27,6 +27,7 @@ pub struct AccountInfo {
     pub open_at_start: bool,
     pub ai_read: bool,
     pub ai_media: Vec<crate::config::MediaKind>,
+    pub ai_download: bool,
     pub ai_send: bool,
     /// La primera se abre siempre al iniciar: es la que se ve.
     pub first: bool,
@@ -63,6 +64,7 @@ fn infos(app: &AppHandle) -> Vec<AccountInfo> {
                 open_at_start: a.open_at_start,
                 ai_read: a.ai_read,
                 ai_media: a.ai_media.iter().copied().collect(),
+                ai_download: a.ai_download,
                 ai_send: a.ai_send,
                 first: i == 0,
                 initials,

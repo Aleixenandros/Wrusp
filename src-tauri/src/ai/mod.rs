@@ -326,6 +326,7 @@ pub fn set_ai_enabled(app: AppHandle, channel: &str, enabled: bool) -> Result<()
 #[serde(rename_all = "lowercase")]
 pub enum Grant {
     Send,
+    Download,
     #[serde(untagged)]
     Media(config::MediaKind),
 }
@@ -360,6 +361,7 @@ fn change_permission(
         }
         match kind {
             Grant::Send => account.ai_send = enabled,
+            Grant::Download => account.ai_download = enabled,
             Grant::Media(kind) if enabled => {
                 account.ai_media.insert(kind);
             }
@@ -370,6 +372,7 @@ fn change_permission(
     } else {
         if !enabled || !account.ai_read {
             account.ai_media.clear();
+            account.ai_download = false;
             account.ai_send = false;
         }
         account.ai_read = enabled;
@@ -388,7 +391,8 @@ mod tests {
         assert!(old.accounts[0].ai_media.is_empty());
         let upgraded: config::Account =
             serde_json::from_str(r#"{"id":"a","name":"Personal","ai_read":true}"#).unwrap();
-        assert!(upgraded.ai_read && upgraded.ai_media.is_empty() && !upgraded.ai_send);
+        assert!(upgraded.ai_read && upgraded.ai_media.is_empty());
+        assert!(!upgraded.ai_send && !upgraded.ai_download);
         assert!(!config::Account::new("b", "Personal").ai_read);
         for cfg in [old, config::AppConfig::default()] {
             assert!(!Channel::Cli.enabled(&cfg));
@@ -399,25 +403,29 @@ mod tests {
     #[test]
     fn media_permissions_are_separate_and_reset_when_revoking_account() {
         use config::MediaKind::{Image, Video};
-        use Grant::{Media, Send};
+        use Grant::{Download, Media, Send};
         let grant = |raw: &str| serde_json::from_str::<Grant>(raw);
         assert_eq!(grant(r#""send""#).unwrap(), Send);
+        assert_eq!(grant(r#""download""#).unwrap(), Download);
         assert_eq!(grant(r#""video""#).unwrap(), Media(Video));
         assert!(grant(r#""todo""#).is_err());
         let mut a = config::Account::new("a", "Personal");
         assert!(change_permission(&mut a, true, Some(Media(Video))).is_err());
         assert!(change_permission(&mut a, true, Some(Send)).is_err());
+        assert!(change_permission(&mut a, true, Some(Download)).is_err());
         change_permission(&mut a, true, None).unwrap();
         change_permission(&mut a, true, Some(Media(Video))).unwrap();
         change_permission(&mut a, true, Some(Media(Image))).unwrap();
         change_permission(&mut a, false, Some(Media(Image))).unwrap();
-        assert!(!a.ai_send);
+        assert!(!a.ai_send && !a.ai_download);
+        change_permission(&mut a, true, Some(Download)).unwrap();
+        assert!(!a.ai_send && a.ai_download);
         change_permission(&mut a, true, Some(Send)).unwrap();
         assert!(a.ai_send);
         assert_eq!(a.ai_media.iter().copied().collect::<Vec<_>>(), [Video]);
         change_permission(&mut a, false, None).unwrap();
         change_permission(&mut a, true, None).unwrap();
-        assert!(a.ai_media.is_empty() && !a.ai_send);
+        assert!(a.ai_media.is_empty() && !a.ai_send && !a.ai_download);
     }
 
     #[test]

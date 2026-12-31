@@ -1,7 +1,7 @@
 // Función autocontenida para eval_with_callback. En read_media y
 // send_message el resultado intermedio lo consumen media.js y send.js dentro
-// de la página. No se abre ningún chat,
-// no se carga historial ni se solicitan archivos a WhatsApp.
+// de la página. No se abre ningún chat ni se carga historial. Solo se pide
+// un archivo a WhatsApp en read_media y con el permiso de descarga.
 (function readWrusp(request, origin) {
   "use strict";
   const {action, params: p} = request;
@@ -149,6 +149,19 @@
     return typeof url === "string" && url.startsWith("blob:" + origin + "/") ? url : null;
   }
 
+  // La orden que da el visor al abrir el archivo. No enseña nada en pantalla ni
+  // marca el chat como leído. Si WhatsApp ya lo está bajando, se une a esa
+  // descarga, y si caducó en sus servidores se lo vuelve a pedir al móvil. No
+  // lanza error al fallar: hay que mirar si el archivo ha quedado cargado.
+  async function download(m) {
+    const reason = window.require("WAWebWamEnumWebcRmrReasonCode").WEBC_RMR_REASON_CODE.MEDIA_VIEWER;
+    await m.downloadMedia({downloadEvenIfExpensive:true, isUserInitiated:true, rmrReason:reason});
+    return mediaSource(m,true) || {error:gone(m) ? "media_gone" : "download_failed"};
+  }
+  // Al terminar una descarga, mediaData se pone al día un instante después.
+  const gone = m => [m.mediaObject?.downloadStage, m.mediaData?.mediaStage].includes("ERROR_MISSING");
+  const canDownload = m => !!request.download && typeof m.downloadMedia === "function";
+
   function describe(m,kind) {
     const data = m.mediaData;
     const number = n => Number.isSafeInteger(+n) && +n > 0 ? +n : null;
@@ -163,7 +176,8 @@
       id:messageId(m), kind, mime_type:mime || "application/octet-stream",
       filename:typeof filename === "string" ? filename.slice(0,512) : null,
       size:number(m.size || data?.size || source?.size), duration:number(m.duration || data?.duration),
-      voice_note:m.type === "ptt", available:!!source, preview_available:hasPreview
+      voice_note:m.type === "ptt", available:!!source,
+      downloadable:!source && canDownload(m) && !gone(m), preview_available:hasPreview
     };
     return {attachment, source, preview:hasPreview ? preview : null};
   }
@@ -187,7 +201,12 @@
     if (!message) return {error:"not_loaded"};
     const kind = kinds.get(message.type);
     if (!kind || !request.media.includes(kind)) return {error:"media_denied"};
-    return {chat_id:chat.id, ...describe(message,kind)};
+    const result = {chat_id:chat.id, ...describe(message,kind)};
+    // En un grupo suspendido WhatsApp abriría un diálogo en vez de bajarlo.
+    if (!result.source && canDownload(message) && !chat.model.isSuspendedOrTerminated?.()) {
+      result.download = () => download(message);
+    }
+    return result;
   }
 
   function sendTarget(chat) {

@@ -33,7 +33,9 @@ enum Command {
     Unread(Page),
     /// Lee textos y adjuntos permitidos de un chat, del más antiguo al más reciente.
     Read(Messages),
-    /// Obtiene un adjunto cargado. Usa --output para guardarlo o --json para recibirlo en base64.
+    /// Obtiene un adjunto. Usa --output para guardarlo o --json para recibirlo en base64.
+    ///
+    /// Si no está cargado y la cuenta tiene el permiso «Descargar adjuntos no cargados», lo descarga antes.
     Media {
         /// Id o nombre exacto de la cuenta.
         #[arg(long)]
@@ -285,6 +287,8 @@ fn render(data: &Value) -> String {
                 };
                 let state = if a["available"] == true {
                     "cargado"
+                } else if a["downloadable"] == true {
+                    "se descarga al pedirlo"
                 } else if a["preview_available"] == true {
                     "solo miniatura"
                 } else {
@@ -370,7 +374,7 @@ fn save(media: media::Media, path: Option<&Path>) -> Reply {
 fn fail(err: Error, json_output: bool) -> ! {
     let code = match err.code.as_str() {
         "invalid_arguments" => 2,
-        "unavailable" | "timeout" => 3,
+        "unavailable" | "timeout" | "download_pending" => 3,
         "access_denied" => 4,
         "send_unknown" => 5,
         _ => 1,

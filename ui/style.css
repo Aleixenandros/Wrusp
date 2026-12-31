@@ -1391,7 +1391,8 @@ kbd {
   padding-top: 4px;
 }
 .ai-send,
-.ai-media {
+.ai-media,
+.ai-download {
   margin-inline-start: 22px;
 }
 .ai-media {
@@ -1400,7 +1401,8 @@ kbd {
   column-gap: 12px;
 }
 .ai-send .choice,
-.ai-media .choice {
+.ai-media .choice,
+.ai-download .choice {
   font-size: 13px;
 }
 #ai-command {

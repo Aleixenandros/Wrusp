@@ -51,6 +51,10 @@ pub struct Account {
     pub ai_read: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ai_media: BTreeSet<MediaKind>,
+    /// Bajar de WhatsApp un adjunto que se pida y no esté cargado. Solo de los
+    /// tipos de `ai_media`. Exige además `ai_read`.
+    #[serde(default)]
+    pub ai_download: bool,
     /// Enviar mensajes en nombre del usuario. Exige además `ai_read`.
     #[serde(default)]
     pub ai_send: bool,
@@ -68,6 +72,7 @@ impl Account {
             open_at_start: false,
             ai_read: false,
             ai_media: BTreeSet::new(),
+            ai_download: false,
             ai_send: false,
         }
     }
@@ -1953,6 +1958,7 @@ pub fn restore_config_backup(app: AppHandle) -> Result<(), String> {
     for account in &mut cfg.accounts {
         account.ai_read = false;
         account.ai_media.clear();
+        account.ai_download = false;
         account.ai_send = false;
     }
     write_config_atomic(&path, &cfg)?;

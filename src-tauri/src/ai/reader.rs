@@ -92,6 +92,7 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
                     json!({
                         "id": a.id, "name": a.name,
                         "media": a.ai_media,
+                        "download": a.ai_download,
                         "send": a.ai_send,
                         "state": shell::view_state(app,&a.id).0,
                         "unread": counts.get(&a.id).copied().unwrap_or_default(),
@@ -117,6 +118,7 @@ pub(super) async fn execute(app: &AppHandle, channel: Channel, request: Request)
     let mut query = json!(request);
     query["params"]["account"] = Value::Null;
     query["media"] = json!(account.ai_media);
+    query["download"] = json!(account.ai_download);
     let script = format!("{}({}, {})", include_str!("read.js"), query, json!(origin));
     if request.action == Action::SendMessage {
         // Sin la comprobación posterior de las lecturas: aunque se revoque el
@@ -214,9 +216,21 @@ fn decode(raw: &str, request: &Request, account: &Account) -> Reply {
             ),
             "ambiguous" => Error::new(code, "Hay varios chats con ese nombre. Indica su id."),
             "media_denied" => media::denied(),
+            "media_missing" if !account.ai_download => Error::new(
+                code,
+                "El archivo completo no está cargado. Ábrelo en Wrusp o activa «Descargar adjuntos no cargados» en Ajustes → Integración con IA.",
+            ),
             "media_missing" => Error::new(
                 code,
                 "El archivo completo no está cargado. Ábrelo en Wrusp y vuelve a intentarlo.",
+            ),
+            "media_gone" => Error::new(
+                code,
+                "El archivo ya no está en WhatsApp ni en el móvil. Pide que lo reenvíen.",
+            ),
+            "download_failed" => Error::new(
+                code,
+                "WhatsApp no pudo descargar el archivo. Comprueba la conexión o ábrelo en Wrusp.",
             ),
             "preview_missing" => Error::new(code, "El mensaje no tiene una miniatura disponible."),
             "media_too_large" => Error::new(code, "El archivo supera el límite de 64 MiB."),
